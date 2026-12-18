@@ -57,20 +57,16 @@ def test_docker_ci_scripts_expose_help(script: str) -> None:
 
 
 @pytest.mark.parametrize(
-    ("event_name", "is_fork_pr", "repository", "expected"),
+    ("event_name", "is_fork_pr", "expected"),
     [
-        ("pull_request", "true", "", "is-fork=true"),
-        ("pull_request", "false", "", "is-fork=false"),
-        ("push", "false", "", "is-fork=false"),
-        ("push", "false", "lgtm-hq/py-lintro", "is-fork=false"),
-        ("push", "false", "lgtm-hq/lintro-prototyping", "is-fork=true"),
-        ("pull_request", "false", "lgtm-hq/lintro-prototyping", "is-fork=true"),
+        ("pull_request", "true", "is-fork=true"),
+        ("pull_request", "false", "is-fork=false"),
+        ("push", "false", "is-fork=false"),
     ],
 )
 def test_detect_fork_pr_writes_github_output(
     event_name: str,
     is_fork_pr: str,
-    repository: str,
     expected: str,
 ) -> None:
     """detect-fork-pr.sh should write is-fork to GITHUB_OUTPUT."""
@@ -88,8 +84,6 @@ def test_detect_fork_pr_writes_github_output(
                 **os.environ.copy(),
                 "EVENT_NAME": event_name,
                 "IS_FORK_PR": is_fork_pr,
-                "REPOSITORY": repository,
-                "REGISTRY_REPOSITORY": "lgtm-hq/py-lintro",
                 "GITHUB_OUTPUT": output_path,
             },
         )

@@ -15,6 +15,8 @@ Usage:
 Environment:
   CI_TAG            Ephemeral CI tag (required)
   GHCR_ORG_PACKAGE  Registry prefix (default: ghcr.io/lgtm-hq)
+  CI_IMAGE          Full image name without tag; the base image is
+                    ${CI_IMAGE}-base (default: ${GHCR_ORG_PACKAGE}/py-lintro)
 EOF
 }
 
@@ -26,6 +28,7 @@ fi
 mode="${1:-}"
 ci_tag="${CI_TAG:-}"
 registry="${GHCR_ORG_PACKAGE:-ghcr.io/lgtm-hq}"
+image="${CI_IMAGE:-${registry}/py-lintro}"
 
 if [[ -z "$mode" ]]; then
 	echo "mode is required: full, base, or both" >&2
@@ -38,14 +41,14 @@ if [[ -z "$ci_tag" ]]; then
 fi
 
 pull_full() {
-	docker pull "${registry}/py-lintro:${ci_tag}"
-	docker tag "${registry}/py-lintro:${ci_tag}" py-lintro:latest
-	docker tag "${registry}/py-lintro:${ci_tag}" py-lintro-test:latest
+	docker pull "${image}:${ci_tag}"
+	docker tag "${image}:${ci_tag}" py-lintro:latest
+	docker tag "${image}:${ci_tag}" py-lintro-test:latest
 }
 
 pull_base() {
-	docker pull "${registry}/py-lintro-base:${ci_tag}"
-	docker tag "${registry}/py-lintro-base:${ci_tag}" py-lintro:base
+	docker pull "${image}-base:${ci_tag}"
+	docker tag "${image}-base:${ci_tag}" py-lintro:base
 }
 
 case "$mode" in

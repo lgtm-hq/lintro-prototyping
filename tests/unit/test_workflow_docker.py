@@ -1361,7 +1361,7 @@ def test_docker_ci_fork_fallback_resolves_through_one_env() -> None:
         # hand fork PRs a ci- tag that fork runs never push.
         collapsed = " ".join(expression.split())
         condition = "needs.docker-build.outputs.is-fork == 'true'"
-        ci_tag = "format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id)"
+        ci_tag = "format('ghcr.io/{0}:ci-{1}', github.repository, github.run_id)"
         assert_that(collapsed).described_as(expression).contains(condition)
         assert_that(collapsed).described_as(expression).contains(ci_tag)
         pin_token = next(
