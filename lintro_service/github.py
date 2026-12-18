@@ -9,6 +9,7 @@ requests. Rate-limit headers are surfaced so the service can log its budget.
 from __future__ import annotations
 
 import json
+import logging
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ __all__ = [
 API_ROOT = "https://api.github.com"
 _PAGE_SIZE = 100
 _MAX_PAGES = 5
+log = logging.getLogger("lintro_service")
 
 
 class GitHubError(RuntimeError):
@@ -198,5 +200,15 @@ class HttpGitHubClient:
             requests += 1
             items.extend(body or [])
             remaining = _int_header(headers, "X-RateLimit-Remaining")
+        if len(body or []) == _PAGE_SIZE:
+            log.warning(
+                "%s: more than %d open PRs; the rest are not seen",
+                repo,
+                len(items),
+            )
+        if requests > 1:
+            # Page 1's ETag says nothing about later pages: never let a 304
+            # on page 1 hide a push to an older PR. Poll unconditionally.
+            new_etag = ""
         pulls = tuple(parse_pull(item, repo=repo) for item in items)
         return PullListing(False, pulls, new_etag, remaining, limit, requests)

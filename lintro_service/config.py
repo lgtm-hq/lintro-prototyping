@@ -16,6 +16,7 @@ from pathlib import Path
 __all__ = [
     "DEFAULT_MONTHLY_CAP_USD",
     "PROVIDER_SECRET_NAMES",
+    "REPO_PATTERN",
     "ServiceConfig",
     "read_secret",
 ]
@@ -28,7 +29,8 @@ PROVIDER_SECRET_NAMES = (
     "OPENAI_API_KEY",
     "CLAUDE_CODE_OAUTH_TOKEN",
 )
-_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+# owner/name with no path-traversal segment ("." or ".." as owner or name).
+REPO_PATTERN = re.compile(r"^(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}$)[A-Za-z0-9_.-]+$")
 _TRUE = {"1", "true", "yes", "on"}
 
 
@@ -68,7 +70,7 @@ def parse_repos(raw: str) -> tuple[str, ...]:
     for item in re.split(r"[,\s]+", raw.strip()):
         if not item:
             continue
-        if not _REPO_RE.match(item):
+        if not REPO_PATTERN.match(item):
             raise ValueError(f"Not an owner/name repository: {item!r}")
         if item not in repos:
             repos.append(item)

@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 from pathlib import Path
 
+from lintro_service.config import REPO_PATTERN
 from lintro_service.store import SCHEMA_VERSION, RepoStore, repo_store_path
 
 __all__ = ["ArchiveError", "export_repo", "import_repo"]
@@ -81,8 +82,9 @@ def _inspect(archive: Path) -> tuple[str, int]:
         version = int(rows.get("schema_version", "0"))
     except ValueError as exc:
         raise ArchiveError(f"{archive} has a bad schema_version") from exc
-    if not repo:
-        raise ArchiveError(f"{archive} records no repository")
+    if not REPO_PATTERN.match(repo):
+        # The name becomes a path component: never trust it unvalidated.
+        raise ArchiveError(f"{archive} records an invalid repository {repo!r}")
     return repo, version
 
 
@@ -111,6 +113,9 @@ def import_repo(*, archive: Path, data_dir: Path, expect_repo: str = "") -> str:
             f"Archive schema {version}; this build reads {SCHEMA_VERSION}",
         )
     target = repo_store_path(data_dir, repo)
+    repos_root = (data_dir / "repos").resolve()
+    if target.resolve().parent != repos_root:
+        raise ArchiveError(f"Refusing a target outside {repos_root}: {target}")
     if target.exists():
         raise ArchiveError(f"{target} already exists; import needs an empty slot")
     target.parent.mkdir(parents=True, exist_ok=True)

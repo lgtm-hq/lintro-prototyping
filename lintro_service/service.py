@@ -101,12 +101,12 @@ def record_from_outcome(
     ok = outcome.exit_code == 0 and bool(envelope) and "error" not in envelope
     error = outcome.error
     cost = _num(meta.get("cost_estimate_usd"))
-    if not envelope and outcome.state:
-        # No envelope (crash, timeout after a checkpoint): fall back to the
-        # PR's cumulative spend delta from lintro's own state so a failed run
-        # still counts against the cap.
+    if outcome.state and (not ok or "cost_estimate_usd" not in meta):
+        # A failed run (with or without an error envelope) still counts
+        # against the cap: take the larger of the envelope's figure and the
+        # PR's cumulative spend delta from lintro's own state.
         prior = _num((request.prior_state or {}).get("pr_spend_usd"))
-        cost = max(_num(outcome.state.get("pr_spend_usd")) - prior, 0.0)
+        cost = max(cost, _num(outcome.state.get("pr_spend_usd")) - prior)
     return RunRecord(
         repo=request.repo,
         pr_number=request.pr_number,
@@ -206,6 +206,9 @@ class Service:
             if listing.not_modified:
                 stats.not_modified.append(repo)
                 return
+            store.abandon_retries(
+                open_heads={(p.number, p.head_sha) for p in listing.pulls},
+            )
             for pull in sorted(listing.pulls, key=lambda p: p.number):
                 self._consider(store, pull, stats)
             # Saved only after every head was handled, so a crash mid-pass
@@ -279,6 +282,22 @@ class Service:
             prior_state=store.load_review_state(pr_number=pull.number),
         )
         started = self.clock()
+        # Reserve the run's ceiling before spending: if the process dies
+        # mid-review, the placeholder keeps the cap honest and stops the
+        # head from being billed again on restart.
+        placeholder = store.record_run(
+            RunRecord(
+                repo=store.repo,
+                pr_number=pull.number,
+                head_sha=pull.head_sha,
+                status=RunStatus.RUNNING,
+                started_at=started,
+                finished_at=started,
+                reason="in progress (cost is the reserved ceiling)",
+                cost_usd=decision.run_cap_usd,
+                posted=self.config.post,
+            ),
+        )
         log.info(
             "%s#%s %s reviewing (cap %.4f USD)",
             store.repo,
@@ -294,7 +313,7 @@ class Service:
             finished_at=self.clock(),
             posted=self.config.post,
         )
-        store.record_run(record)
+        store.replace_run(placeholder, record)
         if outcome.state is not None:
             store.save_review_state(
                 pr_number=pull.number,

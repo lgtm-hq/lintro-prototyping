@@ -76,6 +76,7 @@ class RepoStoreError(RuntimeError):
 class RunStatus:
     """Values of ``runs.status``."""
 
+    RUNNING = "running"
     COMPLETED = "completed"
     FAILED = "failed"
     SKIPPED_BUDGET = "skipped_budget"
@@ -129,6 +130,47 @@ class RunRecord:
     posted: bool = False
     exit_code: int | None = None
     retryable: bool = False
+
+
+_RUN_COLUMNS = (
+    "repo, pr_number, head_sha, status, reason, started_at, finished_at, "
+    "provider, model, transport, cost_usd, cost_basis, input_tokens, "
+    "output_tokens, verdict, findings_count, findings_json, result_json, "
+    "posted, exit_code, retryable"
+)
+_RUN_MARKS = ", ".join("?" * 21)
+# Built once from the constants above; no runtime value is interpolated.
+_INSERT_RUN = f"INSERT INTO runs ({_RUN_COLUMNS}) VALUES ({_RUN_MARKS})"  # nosec B608
+_UPDATE_RUN = (
+    f"UPDATE runs SET ({_RUN_COLUMNS}) = ({_RUN_MARKS}) WHERE id = ?"  # nosec B608
+)
+
+
+def _run_values(run: RunRecord) -> tuple[Any, ...]:
+    """Return *run* in :data:`_RUN_COLUMNS` order."""
+    return (
+        run.repo,
+        run.pr_number,
+        run.head_sha,
+        run.status,
+        run.reason,
+        run.started_at,
+        run.finished_at,
+        run.provider,
+        run.model,
+        run.transport,
+        run.cost_usd,
+        run.cost_basis,
+        run.input_tokens,
+        run.output_tokens,
+        run.verdict,
+        len(run.findings),
+        json.dumps(run.findings),
+        "" if run.result is None else json.dumps(run.result),
+        int(run.posted),
+        run.exit_code,
+        int(run.retryable),
+    )
 
 
 def _slug(repo: str) -> str:
@@ -242,36 +284,51 @@ class RepoStore:
             raise RepoStoreError(f"{self.repo} store refused a record for {run.repo}")
         with self._db:
             cursor = self._db.execute(
-                "INSERT INTO runs (repo, pr_number, head_sha, status, reason, "
-                "started_at, finished_at, provider, model, transport, cost_usd, "
-                "cost_basis, input_tokens, output_tokens, verdict, findings_count, "
-                "findings_json, result_json, posted, exit_code, retryable) VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run.repo,
-                    run.pr_number,
-                    run.head_sha,
-                    run.status,
-                    run.reason,
-                    run.started_at,
-                    run.finished_at,
-                    run.provider,
-                    run.model,
-                    run.transport,
-                    run.cost_usd,
-                    run.cost_basis,
-                    run.input_tokens,
-                    run.output_tokens,
-                    run.verdict,
-                    len(run.findings),
-                    json.dumps(run.findings),
-                    "" if run.result is None else json.dumps(run.result),
-                    int(run.posted),
-                    run.exit_code,
-                    int(run.retryable),
-                ),
+                _INSERT_RUN,
+                _run_values(run),
             )
         return int(cursor.lastrowid or 0)
+
+    def replace_run(self, row_id: int, run: RunRecord) -> None:
+        """Overwrite one row in place (a ``running`` placeholder's outcome).
+
+        Args:
+            row_id: Row to overwrite.
+            run: The final record.
+
+        Raises:
+            RepoStoreError: When the record names another repository.
+        """
+        if run.repo != self.repo:
+            raise RepoStoreError(f"{self.repo} store refused a record for {run.repo}")
+        with self._db:
+            self._db.execute(
+                _UPDATE_RUN,
+                (*_run_values(run), row_id),
+            )
+
+    def abandon_retries(self, *, open_heads: set[tuple[int, str]]) -> int:
+        """Stop retrying free failures whose head is no longer open.
+
+        A closed or force-pushed PR never lists that head again, so its free
+        failure would otherwise stay "pending" forever and keep every poll
+        unconditional.
+
+        Args:
+            open_heads: ``(pr_number, head_sha)`` pairs in the current listing.
+
+        Returns:
+            Rows cleared.
+        """
+        stale = [pair for pair in self.retry_candidates() if pair not in open_heads]
+        with self._db:
+            for pr_number, head_sha in stale:
+                self._db.execute(
+                    "UPDATE runs SET retryable = 0, reason = reason || ' [head gone]' "
+                    "WHERE retryable = 1 AND pr_number = ? AND head_sha = ?",
+                    (pr_number, head_sha),
+                )
+        return len(stale)
 
     def runs(self) -> list[dict[str, Any]]:
         """Return every run row, oldest first.

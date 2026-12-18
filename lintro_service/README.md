@@ -21,7 +21,10 @@ The loop:
    repository's store. When the monthly cap is reached it writes a `skipped_budget` row
    and does not start lintro. When the cap is not reached it passes
    `--max-cost-usd min(per-run cap, remaining)` to lintro, which enforces it on every
-   cost basis.
+   cost basis. A `running` row that reserves that ceiling is written before lintro
+   starts and replaced by the real record afterwards. If the process dies mid-review,
+   the reservation still counts against the cap and the head is not billed twice. A
+   failed run is charged the larger of its envelope cost and lintro's state spend delta.
 4. **Review.** It runs the unchanged CLI from a base-branch checkout of the repository:
    `lintro review --pr N --repo R --expect-head-sha SHA --depth 1 --output json --max-cost-usd X`.
    It adds `--post` only when `LINTRO_SERVICE_POST=true`. Dry-run is the default.
