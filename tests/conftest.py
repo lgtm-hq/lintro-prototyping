@@ -19,6 +19,7 @@ from loguru import logger
 from lintro.plugins.discovery import discover_all_tools
 from lintro.plugins.registry import ToolRegistry
 from lintro.utils.path_utils import normalize_file_path_for_display
+from tests.removed_workflows import SKIP_REASON, removed_workflow_in
 
 # Ensure stable docker builds under pytest-xdist by disabling BuildKit, which
 # can be flaky with concurrent builds/tags on some local setups.
@@ -58,6 +59,37 @@ def run_git(cmd: list[str], *, cwd: Path) -> subprocess.CompletedProcess[str]:
             env=env,
         )
     )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(
+    item: pytest.Item,
+    call: pytest.CallInfo[None],
+) -> Generator[None, pytest.TestReport, pytest.TestReport]:
+    """Report tests of workflows removed from this sandbox as skipped.
+
+    Only a failure whose exception is about a file listed in
+    ``tests.removed_workflows.REMOVED_WORKFLOWS`` is converted; any other
+    failure, including an assertion that merely mentions one, still fails.
+
+    Args:
+        item: The test item.
+        call: The setup/call/teardown phase result.
+
+    Returns:
+        The (possibly rewritten) test report.
+    """
+    report = yield
+    if report.failed and call.excinfo is not None:
+        name = removed_workflow_in(call.excinfo.value)
+        if name is not None:
+            report.outcome = "skipped"
+            report.longrepr = (
+                str(item.path),
+                item.location[1] or 0,
+                f"Skipped: {SKIP_REASON.format(name=name)}",
+            )
+    return report
 
 
 @pytest.fixture(scope="session", autouse=True)

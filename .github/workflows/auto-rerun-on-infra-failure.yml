@@ -49,20 +49,14 @@ name: Auto Rerun on Infra Failure
 #     scheduled run supersedes a flaked one.
 'on':
   workflow_run:
+    # lintro-prototyping: the build, deploy, publish and scheduled-report
+    # workflows upstream lists here are removed from this sandbox, and
+    # workflow_run silently ignores names that match no workflow.
     workflows:
       - AI - CLI Contract Tests
-      - Build - Docker Image & Registry
-      - Build - Lintro AI Tools Image
-      - Build - Lintro Tools Image
-      - Promote - Lintro Tools Candidate
       - CI - Docker
       - CI - Tests
-      - Deploy - GitHub Pages
-      - Publish - Homebrew Tap
-      - Publish - npm
-      - Publish - PyPI Production
       - Quality - Documentation Site
-      - Reporting - Scheduled Lintro Analysis
       - Security - CodeQL Code Scanning
       - Security - SBOM Generation
       - Testing - Built Package Validation

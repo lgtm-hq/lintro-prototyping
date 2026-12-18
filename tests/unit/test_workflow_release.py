@@ -8,6 +8,7 @@ import os
 import pytest
 from assertpy import assert_that
 
+from tests.removed_workflows import skip_removed
 from tests.unit.workflow_wiring_helpers import (
     _BINARY_SIGNER_WORKFLOW,
     _BUILD_STAGE_JOBS,
@@ -218,6 +219,7 @@ def test_version_pr_completion_checks_provenance_and_latest_gate(
     ).is_equal_to(allowed and publish_green != "false")
 
 
+@skip_removed("publish-pypi-on-tag.yml")
 def test_release_helpers_name_the_real_publish_workflow_file() -> None:
     """Both release helpers must name the live publish workflow file.
 

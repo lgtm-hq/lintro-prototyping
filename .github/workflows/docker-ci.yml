@@ -80,6 +80,12 @@ concurrency:
 
 env:
   CACHE_OPTS: mode=max,compression=zstd,oci-mediatypes=true,image-manifest=true
+  # Ephemeral CI images (ci-<run_id> tags and the build cache) live in this
+  # repository's own GHCR package, so a copy of the repository
+  # (lgtm-hq/lintro-prototyping) never writes py-lintro's images. Resolves to
+  # ghcr.io/lgtm-hq/py-lintro upstream. Reusable-workflow `with:` blocks
+  # cannot read `env`, so they format github.repository directly.
+  CI_IMAGE: ghcr.io/${{ github.repository }}
   # Fork PRs cannot pull a CI-tagged image (fork builds are never pushed to
   # GHCR), so every dogfooding surface falls back to the newest published
   # release. THE ONLY PIN SITE IN THIS FILE — the four consumers below read
@@ -472,16 +478,16 @@ jobs:
           context: .
           target: full
           push: true
-          tags: ghcr.io/lgtm-hq/py-lintro:ci-${{ github.run_id }}
+          tags: ${{ env.CI_IMAGE }}:ci-${{ github.run_id }}
           # The nightly resolver verifies this label, not the mutable sha tag.
           # Override the revision inherited from the tools candidate image.
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: |
             type=gha
-            type=registry,ref=ghcr.io/lgtm-hq/py-lintro:cache
+            type=registry,ref=${{ env.CI_IMAGE }}:cache
           cache-to: >-
-            type=registry,ref=ghcr.io/lgtm-hq/py-lintro:cache,${{ env.CACHE_OPTS }}
+            type=registry,ref=${{ env.CI_IMAGE }}:cache,${{ env.CACHE_OPTS }}
           # The ci-* digest is what `publish` promotes to main/sha-* by digest,
           # so the provenance and SBOM attached here are what `main` carries
           # (#2630). Validate-only builds above and below stay unattested.
@@ -511,14 +517,14 @@ jobs:
           context: .
           target: base
           push: true
-          tags: ghcr.io/lgtm-hq/py-lintro-base:ci-${{ github.run_id }}
+          tags: ${{ env.CI_IMAGE }}-base:ci-${{ github.run_id }}
           labels: |
             org.opencontainers.image.revision=${{ github.sha }}
           cache-from: |
             type=gha
-            type=registry,ref=ghcr.io/lgtm-hq/py-lintro-base:cache
+            type=registry,ref=${{ env.CI_IMAGE }}-base:cache
           cache-to: >-
-            type=registry,ref=ghcr.io/lgtm-hq/py-lintro-base:cache,${{ env.CACHE_OPTS }}
+            type=registry,ref=${{ env.CI_IMAGE }}-base:cache,${{ env.CACHE_OPTS }}
           provenance: mode=max
           sbom: true
       # The `ai` variant is published only from docker-build-publish.yml, which
@@ -538,7 +544,7 @@ jobs:
           push: false
           cache-from: |
             type=gha
-            type=registry,ref=ghcr.io/lgtm-hq/py-lintro:cache
+            type=registry,ref=${{ env.CI_IMAGE }}:cache
           provenance: false
       - name: Save Docker images to tarball (fork fallback)
         if: >-
@@ -644,7 +650,7 @@ jobs:
       lintro-image: >-
         ${{ needs.docker-build.outputs.is-fork == 'true' &&
         needs.docker-build.outputs.fork-fallback-image
-        || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+        || format('ghcr.io/{0}:ci-{1}', github.repository, github.run_id) }}
 
   # Changed-files dogfooding (#1361): PR-only counterpart of dogfooding-lint
   # for diffs with no global lint impact (lint-scope == 'changed'). Runs the
@@ -746,7 +752,7 @@ jobs:
           LINTRO_IMAGE: >-
             ${{ needs.docker-build.outputs.is-fork == 'true' &&
             env.LINTRO_FORK_FALLBACK_IMAGE
-            || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+            || format('ghcr.io/{0}:ci-{1}', github.repository, github.run_id) }}
         run: scripts/ci/dogfood-changed-files.sh
       - name: Upload linting report
         # Same artifact name the full run uploads: dogfooding-pr-comment
@@ -957,7 +963,7 @@ jobs:
           LINTRO_IMAGE: >-
             ${{ needs.docker-build.outputs.is-fork == 'true' &&
             env.LINTRO_FORK_FALLBACK_IMAGE
-            || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+            || format('ghcr.io/{0}:ci-{1}', github.repository, github.run_id) }}
           # Full-repo runs download the reusable workflow's report. Changed
           # scope deliberately leaves this unset: that job publishes only the
           # human-readable report, and the gate keeps its existing full-repo
@@ -1051,7 +1057,7 @@ jobs:
       lintro-image: >-
         ${{ needs.docker-build.outputs.is-fork == 'true' &&
         needs.docker-build.outputs.fork-fallback-image
-        || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+        || format('ghcr.io/{0}:ci-{1}', github.repository, github.run_id) }}
 
   # Rolls the effective dogfooding result up into a single required-check
   # verdict (#1313). Picks whichever lint attempt is authoritative — the
@@ -1558,6 +1564,7 @@ jobs:
       needs.code-quality-gate.result == 'success' &&
       needs.security-audit.result == 'success' &&
       needs.integration-test.result == 'success' &&
+      github.repository == 'lgtm-hq/py-lintro' &&
       github.ref == 'refs/heads/main' &&
       github.event_name == 'push' &&
       needs.changes.outputs.pipeline != 'false' &&
