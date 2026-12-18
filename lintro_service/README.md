@@ -25,9 +25,10 @@ The loop:
    starts and replaced by the real record afterwards. If the process dies mid-review,
    the reservation still counts against the cap and the head is not billed twice. A
    failed run is charged the larger of its envelope cost and lintro's state spend delta.
-4. **Review.** It runs the unchanged CLI from a base-branch checkout of the repository:
-   `lintro review --pr N --repo R --expect-head-sha SHA --depth 1 --output json --max-cost-usd X`.
-   It adds `--post` only when `LINTRO_SERVICE_POST=true`. Dry-run is the default.
+4. **Review.** It runs the unchanged CLI from a base-branch checkout of the repository
+   (`lintro review --pr N --repo R --expect-head-sha SHA --depth 1 --output json` plus
+   `--max-cost-usd X`). It adds `--post` only when `LINTRO_SERVICE_POST=true`. Dry-run
+   is the default.
 5. **Record.** It writes one row per decision into **one SQLite file per repository**,
    `<data>/repos/<owner>__<name>.sqlite`. A row holds the repo, PR, head SHA,
    timestamps, provider, model, transport, cost and cost basis, prompt and completion

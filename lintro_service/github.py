@@ -160,7 +160,11 @@ class HttpGitHubClient:
             request.add_header("Authorization", f"Bearer {self._token}")
         if etag:
             request.add_header("If-None-Match", etag)
+        if not url.startswith("https://"):
+            raise GitHubError(f"Refusing non-https URL {url}")
         try:
+            # The https scheme is checked above; the API root is fixed config.
+            # nosemgrep: dynamic-urllib-use-detected
             with urllib.request.urlopen(
                 request,
                 timeout=self._timeout,

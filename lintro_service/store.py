@@ -132,22 +132,28 @@ class RunRecord:
     retryable: bool = False
 
 
-_RUN_COLUMNS = (
-    "repo, pr_number, head_sha, status, reason, started_at, finished_at, "
-    "provider, model, transport, cost_usd, cost_basis, input_tokens, "
-    "output_tokens, verdict, findings_count, findings_json, result_json, "
-    "posted, exit_code, retryable"
-)
-_RUN_MARKS = ", ".join("?" * 21)
-# Built once from the constants above; no runtime value is interpolated.
-_INSERT_RUN = f"INSERT INTO runs ({_RUN_COLUMNS}) VALUES ({_RUN_MARKS})"  # nosec B608
-_UPDATE_RUN = (
-    f"UPDATE runs SET ({_RUN_COLUMNS}) = ({_RUN_MARKS}) WHERE id = ?"  # nosec B608
-)
+# Literal statements: no query text is ever built at runtime.
+_INSERT_RUN = """
+INSERT INTO runs (
+    repo, pr_number, head_sha, status, reason, started_at, finished_at,
+    provider, model, transport, cost_usd, cost_basis, input_tokens,
+    output_tokens, verdict, findings_count, findings_json, result_json,
+    posted, exit_code, retryable
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+"""
+_UPDATE_RUN = """
+UPDATE runs SET
+    repo = ?, pr_number = ?, head_sha = ?, status = ?, reason = ?,
+    started_at = ?, finished_at = ?, provider = ?, model = ?, transport = ?,
+    cost_usd = ?, cost_basis = ?, input_tokens = ?, output_tokens = ?,
+    verdict = ?, findings_count = ?, findings_json = ?, result_json = ?,
+    posted = ?, exit_code = ?, retryable = ?
+WHERE id = ?
+"""
 
 
 def _run_values(run: RunRecord) -> tuple[Any, ...]:
-    """Return *run* in :data:`_RUN_COLUMNS` order."""
+    """Return *run* in the column order of :data:`_INSERT_RUN`."""
     return (
         run.repo,
         run.pr_number,

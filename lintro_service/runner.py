@@ -33,7 +33,7 @@ from lintro.ai.review.state_store import (
     local_ledger_key,
     write_local_state,
 )
-from lintro_service.config import ServiceConfig
+from lintro_service.config import REPO_PATTERN, ServiceConfig
 
 __all__ = [
     "LintroReviewRunner",
@@ -43,6 +43,7 @@ __all__ = [
     "parse_envelope",
 ]
 
+_SHA = re.compile(r"^[0-9a-f]{40}$")
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 _PASSTHROUGH_ENV = ("PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "TZ")
 # Lets ``git`` (clone/fetch, here and inside lintro) and ``gh`` authenticate
@@ -94,11 +95,11 @@ class ReviewOutcome:
 class ReviewRunner(Protocol):
     """Runs one review; the real one shells out, tests use a fake."""
 
-    def run(self, request: ReviewRequest) -> ReviewOutcome:
-        """Run *request*.
+    def run(self, job: ReviewRequest) -> ReviewOutcome:
+        """Run *job*.
 
         Args:
-            request: The review to run.
+            job: The review to run.
 
         Returns:
             The outcome.
@@ -253,24 +254,42 @@ class LintroReviewRunner:
         )
         return checkout
 
-    def _argv(self, request: ReviewRequest, result_file: Path) -> list[str]:
-        """Build the ``lintro review`` command line."""
+    def _argv(self, job: ReviewRequest, result_file: Path) -> list[str]:
+        """Build the ``lintro review`` command line.
+
+        Every value is validated or typed before it reaches the argv list
+        (no shell is involved): the repo comes from config and matches
+        ``owner/name``, the PR number is an int, and the head must be a full
+        commit SHA.
+
+        Args:
+            job: The review to run.
+            result_file: Where lintro writes its attempt record.
+
+        Returns:
+            The argv list.
+
+        Raises:
+            ValueError: When the repo or head SHA is malformed.
+        """
+        if not REPO_PATTERN.match(job.repo) or not _SHA.match(job.head_sha):
+            raise ValueError(f"Refusing malformed review job {job.repo}@{job.head_sha}")
         cfg = self._config
         argv = [
             *_lintro_argv(),
             "review",
             "--pr",
-            str(request.pr_number),
+            str(job.pr_number),
             "--repo",
-            request.repo,
+            job.repo,
             "--expect-head-sha",
-            request.head_sha,
+            job.head_sha,
             "--depth",
             str(cfg.depth),
             "--output",
             "json",
             "--max-cost-usd",
-            f"{request.max_cost_usd:.4f}",
+            f"{job.max_cost_usd:.4f}",
             "--result-file",
             str(result_file),
         ]
@@ -285,27 +304,24 @@ class LintroReviewRunner:
             argv.append("--post")
         return argv
 
-    def run(self, request: ReviewRequest) -> ReviewOutcome:
+    def run(self, job: ReviewRequest) -> ReviewOutcome:
         """Run one review and collect its envelope and state.
 
         Args:
-            request: The review to run.
+            job: The review to run.
 
         Returns:
             The outcome; launch failures come back as ``exit_code=-1``.
         """
         started = time.monotonic()
         scratch = (
-            self._config.data_dir
-            / "scratch"
-            / _slug(request.repo)
-            / f"pr-{request.pr_number}"
+            self._config.data_dir / "scratch" / _slug(job.repo) / f"pr-{job.pr_number}"
         )
         shutil.rmtree(scratch, ignore_errors=True)
         scratch.mkdir(parents=True)
         env = self._env(state_dir=scratch / "state")
         try:
-            checkout = self.ensure_checkout(request.repo, env)
+            checkout = self.ensure_checkout(job.repo, env)
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as exc:
             return ReviewOutcome(
                 -1,
@@ -315,10 +331,10 @@ class LintroReviewRunner:
                 time.monotonic() - started,
             )
         ledger = checkout / LOCAL_STATE_DIR
-        key = local_ledger_key(pr_number=request.pr_number, head_ref=request.head_sha)
-        if request.prior_state:
+        key = local_ledger_key(pr_number=job.pr_number, head_ref=job.head_sha)
+        if job.prior_state:
             write_local_state(
-                state=ReviewState.from_artifact_dict(request.prior_state),
+                state=ReviewState.from_artifact_dict(job.prior_state),
                 key=key,
                 directory=ledger,
             )
@@ -326,7 +342,7 @@ class LintroReviewRunner:
             (ledger / f"{key}.json").unlink(missing_ok=True)
         try:
             proc = subprocess.run(  # nosec B603 - argv list, no shell
-                self._argv(request, scratch / "result.json"),
+                self._argv(job, scratch / "result.json"),
                 cwd=checkout,
                 env=env,
                 capture_output=True,
@@ -339,8 +355,8 @@ class LintroReviewRunner:
         state = load_local_state(
             key=key,
             directory=ledger,
-            repo=request.repo,
-            pr_number=request.pr_number,
+            repo=job.repo,
+            pr_number=job.pr_number,
         )
         has_state = bool(state.runs or state.findings or state.coverage)
         stderr = _ANSI.sub("", proc.stderr).strip()
