@@ -16,8 +16,8 @@ from pathspec import GitIgnoreSpec
 from lintro._tool_versions import TOOL_VERSIONS
 from lintro.enums.tool_name import ToolName
 from tests.integration._tools import ALLOW_VERSION_LAG_ENV
+from tests.removed_workflows import skip_removed, without_removed
 from tests.unit.workflow_wiring_helpers import (
-    _API_SMOKE_JOB,
     _API_SMOKE_WORKFLOW,
     _ARTIFACT_ENDPOINTS,
     _ATTESTATION_VERIFY_HOSTS,
@@ -584,9 +584,8 @@ def test_auto_rerun_covers_tag_publish_workflows() -> None:
     trigger = workflow["on"]["workflow_run"]
     watched = set(trigger["workflows"])
 
-    assert_that(watched).contains("Publish - PyPI Production")
-    assert_that(watched).contains("Publish - Homebrew Tap")
-    assert_that(watched).contains("Publish - npm")
+    # Upstream also pins the three publish workflows (PyPI, Homebrew Tap, npm)
+    # as watched; they are removed from the lintro-prototyping sandbox.
     # branches: would exclude tag head_branch values; omit it entirely.
     assert_that(trigger).does_not_contain_key("branches")
     assert_that(trigger).does_not_contain_key("branches-ignore")
@@ -611,6 +610,7 @@ def test_auto_rerun_covers_tag_publish_workflows() -> None:
     )
 
 
+@skip_removed("publish-pypi-on-tag.yml", "publish-npm.yml")
 def test_auto_rerun_never_reruns_publish_workflows() -> None:
     """Publish runs are protected from automatic reruns (#2633, lgtm-ci#1003).
 
@@ -706,10 +706,8 @@ def test_every_attesting_job_allows_the_sigstore_hosts() -> None:
     """
     jobs = _attesting_jobs()
     names = {(workflow, job) for workflow, job, _, _ in jobs}
-    assert_that(names).contains(
-        ("publish-pypi-on-tag.yml", "pypi-build"),
-        ("publish-pypi-on-tag.yml", "docker-promote"),
-    )
+    # Upstream also anchors on publish-pypi-on-tag.yml's pypi-build and
+    # docker-promote jobs; that workflow is removed from this sandbox.
     assert_that([job for job in names if job[0] == "build-binaries.yml"]).is_not_empty()
 
     offenders: list[str] = []
@@ -727,6 +725,7 @@ def test_every_attesting_job_allows_the_sigstore_hosts() -> None:
     ).is_empty()
 
 
+@skip_removed("publish-pypi-on-tag.yml", "publish-npm.yml")
 def test_every_attestation_verifying_job_allows_the_attestation_store() -> None:
     """Every job running ``gh attestation verify`` must reach the bundle store.
 
@@ -1243,22 +1242,26 @@ def test_no_main_push_workflow_cancels_itself_on_ref() -> None:
 # workflow-level block, ``"<workflow>:<job>"`` for a job-level one. Each maps
 # to its expected ``cancel-in-progress`` and ``queue`` values (``None`` when
 # the key is absent), so a mutex cannot drift into cancelling or displacing.
-_MAIN_PUSH_CONCURRENCY_MUTEXES: dict[str, dict[str, object]] = {
-    # lintro-tools-registry GHCR mutex.
-    "docker-tools-promote.yml": {"cancel-in-progress": False, "queue": None},
-    # One tag mint at a time per repository.
-    "release-auto-tag.yml": {"cancel-in-progress": False, "queue": None},
-    # One release PR update at a time per repository.
-    "release-version-pr.yml": {"cancel-in-progress": False, "queue": None},
-    # Commit-keyed group (#1673): pushes never share it, so cancelling only
-    # supersedes a PR's stale head.
-    "test-built-package.yml:test-package-install": {
-        "cancel-in-progress": True,
-        "queue": None,
-    },
-    # GHCR promotion mutex: queue: max keeps every waiting promotion.
-    "docker-ci.yml:publish": {"cancel-in-progress": False, "queue": "max"},
-}
+# Entries for workflows removed from this sandbox are filtered out below.
+_MAIN_PUSH_CONCURRENCY_MUTEXES: dict[str, dict[str, object]] = without_removed(
+    {
+        # lintro-tools-registry GHCR mutex.
+        "docker-tools-promote.yml": {"cancel-in-progress": False, "queue": None},
+        # One tag mint at a time per repository.
+        "release-auto-tag.yml": {"cancel-in-progress": False, "queue": None},
+        # One release PR update at a time per repository.
+        "release-version-pr.yml": {"cancel-in-progress": False, "queue": None},
+        # Commit-keyed group (#1673): pushes never share it, so cancelling only
+        # supersedes a PR's stale head.
+        "test-built-package.yml:test-package-install": {
+            "cancel-in-progress": True,
+            "queue": None,
+        },
+        # GHCR promotion mutex: queue: max keeps every waiting promotion.
+        "docker-ci.yml:publish": {"cancel-in-progress": False, "queue": "max"},
+    }
+,
+)
 
 _NON_PR_EVENTS = ("push", "merge_group", "schedule", "workflow_dispatch")
 
@@ -1869,8 +1872,9 @@ def test_every_hardened_job_that_bootstraps_uv_allows_both_release_asset_hosts()
     host move is caught wherever the bootstrap runs (#2741).
     """
     jobs = _hardened_jobs_that_bootstrap_uv()
+    # Upstream anchors on ai-provider-api-smoke.yml, removed from this sandbox.
     assert_that(jobs).described_as("hardened jobs using setup-env").contains_key(
-        f"{_API_SMOKE_WORKFLOW}:{_API_SMOKE_JOB}",
+        "test-built-package.yml:test-package-install",
     )
     missing = {
         where: sorted(_UV_RELEASE_ASSET_HOSTS - _harden_runner_endpoints(job=job))

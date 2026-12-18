@@ -19,6 +19,8 @@ import pytest
 import yaml
 from assertpy import assert_that
 
+from tests.removed_workflows import skip_removed
+
 WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
 GATE = WORKFLOWS / "all-checks-gate.yml"
 PUBLISHER = WORKFLOWS / "publish-pypi-on-tag.yml"
@@ -94,6 +96,7 @@ def test_approval_names_match_the_publisher() -> None:
     )
 
 
+@skip_removed("publish-pypi-on-tag.yml", "docker-build-publish.yml")
 def test_every_tag_triggered_workflow_is_ignored() -> None:
     """A new tag publisher with an approval would re-open the deadlock."""
     tagged = _tag_triggered()

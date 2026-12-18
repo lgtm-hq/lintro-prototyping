@@ -21,6 +21,8 @@ import pytest
 import yaml
 from assertpy import assert_that
 
+from tests.removed_workflows import without_removed
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 _LINTRO_REPORT_SCRIPT = (
@@ -552,10 +554,8 @@ _LGTM_CI_GITHUB_META_FLOOR = (0, 70, 0)
 
 _DELIBERATELY_UNWATCHED = frozenset(
     {
-        # Mutate repository state (tags, release PRs) rather than reporting on
-        # it, so an automatic rerun could double-tag or resurrect a version PR.
-        "Release - Auto Tag",
-        "Release - Version PR",
+        # Upstream also lists Release - Auto Tag and Release - Version PR here;
+        # both workflows are removed from the lintro-prototyping sandbox.
         # Aggregate failures need exact-head producer/attempt reconciliation
         # before recovery. Do not give this safety gate a new automatic retry
         # budget; an operator diagnoses and reruns proven infra loss manually.
@@ -1897,36 +1897,41 @@ _RELEASE_IMAGE_JOBS = ("docker-base", "docker-full", "docker-ai")
 #: ``workflow::job`` and compared after GitHub-expression normalization. An
 #: absent guard maps to the empty string; any other condition — in
 #: particular a constant-false one — must land here through review first.
-_EVIDENCE_CALLER_IF_ALLOWLIST: dict[str, str] = {
-    "docker-ai-tools-publish.yml::ai-tools-image": "",
-    "docker-build-publish.yml::docker-base": (
-        "always() && !cancelled() && "
-        "(needs.validate-backfill-inputs.result == 'success' || "
-        "needs.validate-backfill-inputs.result == 'skipped') && "
-        "needs.resolve-endpoints.result == 'success'"
-    ),
-    "docker-build-publish.yml::docker-full": (
-        "always() && !cancelled() && "
-        "(needs.validate-backfill-inputs.result == 'success' || "
-        "needs.validate-backfill-inputs.result == 'skipped') && "
-        "needs.resolve-endpoints.result == 'success' && "
-        "needs.docker-base.result == 'success'"
-    ),
-    "docker-build-publish.yml::docker-ai": (
-        "always() && !cancelled() && "
-        "(needs.validate-backfill-inputs.result == 'success' || "
-        "needs.validate-backfill-inputs.result == 'skipped') && "
-        "needs.resolve-endpoints.result == 'success' && "
-        "needs.docker-full.result == 'success'"
-    ),
-    "docker-tools-candidate.yml::candidate-build": (
-        "github.actor == 'renovate[bot]' && needs.resolve-pr.result == 'success'"
-    ),
-    "docker-tools-promote.yml::publish-fallback": (
-        "needs.resolve.outputs.action == 'publish' && github.ref == 'refs/heads/main'"
-    ),
-    "docker-tools-publish.yml::tools-image": "",
-}
+#: Filtered by ``without_removed``: every caller listed here lives in a
+#: workflow removed from the lintro-prototyping sandbox.
+_EVIDENCE_CALLER_IF_ALLOWLIST: dict[str, str] = without_removed(
+    {
+        "docker-ai-tools-publish.yml::ai-tools-image": "",
+        "docker-build-publish.yml::docker-base": (
+            "always() && !cancelled() && "
+            "(needs.validate-backfill-inputs.result == 'success' || "
+            "needs.validate-backfill-inputs.result == 'skipped') && "
+            "needs.resolve-endpoints.result == 'success'"
+        ),
+        "docker-build-publish.yml::docker-full": (
+            "always() && !cancelled() && "
+            "(needs.validate-backfill-inputs.result == 'success' || "
+            "needs.validate-backfill-inputs.result == 'skipped') && "
+            "needs.resolve-endpoints.result == 'success' && "
+            "needs.docker-base.result == 'success'"
+        ),
+        "docker-build-publish.yml::docker-ai": (
+            "always() && !cancelled() && "
+            "(needs.validate-backfill-inputs.result == 'success' || "
+            "needs.validate-backfill-inputs.result == 'skipped') && "
+            "needs.resolve-endpoints.result == 'success' && "
+            "needs.docker-full.result == 'success'"
+        ),
+        "docker-tools-candidate.yml::candidate-build": (
+            "github.actor == 'renovate[bot]' && needs.resolve-pr.result == 'success'"
+        ),
+        "docker-tools-promote.yml::publish-fallback": (
+            "needs.resolve.outputs.action == 'publish' && github.ref == 'refs/heads/main'"
+        ),
+        "docker-tools-publish.yml::tools-image": "",
+    }
+,
+)
 
 
 #: Same contract for the two docker-ci.yml jobs that hold the evidence steps,
