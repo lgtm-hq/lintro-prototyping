@@ -408,6 +408,9 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           IS_FORK_PR: ${{ github.event.pull_request.head.repo.fork }}
+          # Copies of the repository build without registry writes.
+          REPOSITORY: ${{ github.repository }}
+          REGISTRY_REPOSITORY: lgtm-hq/py-lintro
         run: scripts/ci/detect-fork-pr.sh
       # Republishes the workflow-level pin as a job output so the
       # reusable-workflow callers can reach it (`env` is not an available
@@ -1558,6 +1561,7 @@ jobs:
       needs.code-quality-gate.result == 'success' &&
       needs.security-audit.result == 'success' &&
       needs.integration-test.result == 'success' &&
+      github.repository == 'lgtm-hq/py-lintro' &&
       github.ref == 'refs/heads/main' &&
       github.event_name == 'push' &&
       needs.changes.outputs.pipeline != 'false' &&

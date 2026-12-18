@@ -17,8 +17,14 @@ Usage:
   EVENT_NAME=<event> IS_FORK_PR=<true|false> scripts/ci/detect-fork-pr.sh
 
 Environment:
-  EVENT_NAME   github.event_name
-  IS_FORK_PR   github.event.pull_request.head.repo.fork
+  EVENT_NAME           github.event_name
+  IS_FORK_PR           github.event.pull_request.head.repo.fork
+  REPOSITORY           github.repository (optional)
+  REGISTRY_REPOSITORY  repository that owns the GHCR images (optional)
+
+When REPOSITORY and REGISTRY_REPOSITORY are both set and differ, every event
+reports is-fork=true: a copy of the repository cannot write the upstream
+images, so it takes the registry-free fork path.
 
 Outputs (via GITHUB_OUTPUT):
   is-fork=true|false
@@ -31,6 +37,14 @@ is_fork_pr="${IS_FORK_PR:-false}"
 is_fork="false"
 
 if [[ "$event_name" == "pull_request" && "$is_fork_pr" == "true" ]]; then
+	is_fork="true"
+fi
+
+# A copy of the repository (lgtm-hq/lintro-prototyping) cannot push the
+# upstream GHCR images, so it builds like a fork on every event.
+repository="${REPOSITORY:-}"
+registry_repository="${REGISTRY_REPOSITORY:-}"
+if [[ -n "$repository" && -n "$registry_repository" && "$repository" != "$registry_repository" ]]; then
 	is_fork="true"
 fi
 

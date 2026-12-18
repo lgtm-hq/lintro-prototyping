@@ -1947,6 +1947,7 @@ _EVIDENCE_JOB_IF_ALLOWLIST: dict[str, str] = {
         "needs.code-quality-gate.result == 'success' && "
         "needs.security-audit.result == 'success' && "
         "needs.integration-test.result == 'success' && "
+        "github.repository == 'lgtm-hq/py-lintro' && "
         "github.ref == 'refs/heads/main' && "
         "github.event_name == 'push' && "
         "needs.changes.outputs.pipeline != 'false' && "
