@@ -23,7 +23,7 @@ __all__ = [
     "repo_store_path",
 ]
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -51,7 +51,8 @@ CREATE TABLE IF NOT EXISTS runs (
     findings_json TEXT NOT NULL DEFAULT '[]',
     result_json TEXT NOT NULL DEFAULT '',
     posted INTEGER NOT NULL DEFAULT 0,
-    exit_code INTEGER
+    exit_code INTEGER,
+    retryable INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS runs_pr_head ON runs (pr_number, head_sha);
 CREATE INDEX IF NOT EXISTS runs_finished ON runs (finished_at);
@@ -105,6 +106,7 @@ class RunRecord:
         result: Lintro's full JSON envelope, when one was produced.
         posted: Whether the review was allowed to post to GitHub.
         exit_code: ``lintro review`` exit code, when it ran.
+        retryable: A failure that provably spent nothing (see ``retry``).
     """
 
     repo: str
@@ -126,6 +128,7 @@ class RunRecord:
     result: dict[str, Any] | None = None
     posted: bool = False
     exit_code: int | None = None
+    retryable: bool = False
 
 
 def _slug(repo: str) -> str:
@@ -242,8 +245,8 @@ class RepoStore:
                 "INSERT INTO runs (repo, pr_number, head_sha, status, reason, "
                 "started_at, finished_at, provider, model, transport, cost_usd, "
                 "cost_basis, input_tokens, output_tokens, verdict, findings_count, "
-                "findings_json, result_json, posted, exit_code) VALUES "
-                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "findings_json, result_json, posted, exit_code, retryable) VALUES "
+                "(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run.repo,
                     run.pr_number,
@@ -265,6 +268,7 @@ class RepoStore:
                     "" if run.result is None else json.dumps(run.result),
                     int(run.posted),
                     run.exit_code,
+                    int(run.retryable),
                 ),
             )
         return int(cursor.lastrowid or 0)
@@ -278,26 +282,33 @@ class RepoStore:
         rows = self._db.execute("SELECT * FROM runs ORDER BY id").fetchall()
         return [dict(row) for row in rows]
 
-    def has_handled(self, *, pr_number: int, head_sha: str, month: str) -> bool:
-        """Return whether this head already has a decision that sticks.
-
-        A ``skipped_budget`` row only sticks within its own month, so the head
-        is reconsidered once the cap resets.
+    def head_history(self, *, pr_number: int, head_sha: str) -> list[dict[str, Any]]:
+        """Return the decision rows for one head, oldest first.
 
         Args:
             pr_number: Pull request number.
             head_sha: Head commit.
-            month: Current ``YYYY-MM``.
 
         Returns:
-            True when the poller should not act on this head again.
+            ``status``, ``finished_at`` and ``retryable`` per row.
         """
-        row = self._db.execute(
-            "SELECT 1 FROM runs WHERE pr_number = ? AND head_sha = ? AND "
-            "(status != ? OR substr(finished_at, 1, 7) = ?) LIMIT 1",
-            (pr_number, head_sha, RunStatus.SKIPPED_BUDGET, month),
-        ).fetchone()
-        return row is not None
+        rows = self._db.execute(
+            "SELECT status, finished_at, retryable FROM runs "
+            "WHERE pr_number = ? AND head_sha = ? ORDER BY id",
+            (pr_number, head_sha),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def retry_candidates(self) -> list[tuple[int, str]]:
+        """Return heads that have at least one free (retryable) failure.
+
+        Returns:
+            ``(pr_number, head_sha)`` pairs.
+        """
+        rows = self._db.execute(
+            "SELECT DISTINCT pr_number, head_sha FROM runs WHERE retryable = 1",
+        ).fetchall()
+        return [(int(row["pr_number"]), str(row["head_sha"])) for row in rows]
 
     def spend_for_month(self, month: str) -> float:
         """Return this repository's recorded spend for ``YYYY-MM``.

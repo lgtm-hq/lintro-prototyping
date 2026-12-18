@@ -8,9 +8,15 @@ The loop:
 
 1. **Poll.** Every `LINTRO_SERVICE_POLL_SECONDS`, the service sends one conditional
    `GET /repos/{repo}/pulls?state=open` per watched repository over outbound HTTPS. An
-   unchanged list answers `304 Not Modified`. Nothing listens and no port is exposed.
+   unchanged list answers `304 Not Modified`. The polling container listens on nothing.
 2. **Decide.** It skips drafts. A fork head gets a `skipped_fork` row and is not
-   reviewed. A head that already has a row is never run again, even if that run failed.
+   reviewed. A head that already has a row is not run again, with one exception: a
+   failure that provably spent nothing (lintro's structured error with no completed
+   chunk and zero cost, such as `auth_failed`, or a checkout that failed before lintro
+   started) is retried after 5, then 10 minutes, and given up after 3 attempts
+   (`LINTRO_SERVICE_RETRY_MAX`, `LINTRO_SERVICE_RETRY_BASE_SECONDS`). A timeout or a
+   crash that may have spent money is never retried. While a retry is pending, that
+   repo's listing is fetched unconditionally so a `304` cannot hide the head.
 3. **Budget.** Before each review it sums this month's spend from every watched
    repository's store. When the monthly cap is reached it writes a `skipped_budget` row
    and does not start lintro. When the cap is not reached it passes
@@ -36,8 +42,18 @@ printf %s "$ANTHROPIC_API_KEY" > docker/service/secrets/anthropic_api_key
 docker compose -f docker/service/compose.yaml up -d --build
 ```
 
-Logs: `docker compose -f docker/service/compose.yaml logs -f`. Status:
-`docker compose -f docker/service/compose.yaml exec service python -m lintro_service status`.
+Status page (read-only, localhost only): <http://127.0.0.1:8787/>, or
+<http://127.0.0.1:8787/report.json> for the same data as JSON. It lists month-to-date
+spend against the cap, and for each repository every PR head reviewed: verdict, P1, P2
+and P3 counts, cost, tokens, model, the findings, and the reason for each skipped or
+failed run. In a terminal:
+`docker compose -f docker/service/compose.yaml exec service python -m lintro_service status`
+(add `--format json` or `--format html`).
+
+Logs: `docker compose -f docker/service/compose.yaml logs -f service`. Stop:
+`docker compose -f docker/service/compose.yaml stop`. Start again:
+`docker compose -f docker/service/compose.yaml start`. Data lives in the
+`lintro-service_lintro-service-data` volume and survives both. `down -v` deletes it.
 
 Without Docker, from the repository root:
 `GITHUB_TOKEN=... LINTRO_SERVICE_REPOS=owner/name uv run python -m lintro_service run`.
@@ -56,6 +72,8 @@ The `poll-once` command runs a single polling pass instead.
 | `LINTRO_SERVICE_POST`                                                          | `true` adds `--post` and passes `GITHUB_TOKEN` (needs write scope)             | `false`              |
 | `LINTRO_SERVICE_PROVIDER` / `_TRANSPORT` / `_MODEL`                            | Overlays for `lintro review --provider/--transport/--model`                    | repo config          |
 | `LINTRO_SERVICE_POLL_SECONDS`                                                  | Delay between polling passes                                                   | `60`                 |
+| `LINTRO_SERVICE_RETRY_MAX` / `_RETRY_BASE_SECONDS`                             | Free-failure retry limit and first delay (doubles)                             | `3` / `300`          |
+| `LINTRO_SERVICE_STATUS_PORT`                                                   | Host port for the status page, bound to 127.0.0.1                              | `8787`               |
 | `LINTRO_SERVICE_INCLUDE_DRAFTS`                                                | Review draft PRs too                                                           | `false`              |
 
 The `*_FILE` variants follow the Docker secrets convention. In compose they point at
@@ -94,14 +112,17 @@ repository. `tests/unit/service/test_service_store_archive.py` proves the round 
 | `runner.py`   | Checkout, lintro ledger restore, `lintro review` subprocess, envelope parse |
 | `service.py`  | The loop                                                                    |
 | `archive.py`  | Export and import                                                           |
-| `__main__.py` | `run`, `poll-once`, `status`, `export`, `import`                            |
+| `retry.py`    | Which failures are free, and the backoff for them                           |
+| `report.py`   | Read-only report: text, JSON, and the HTML status page                      |
+| `__main__.py` | `run`, `poll-once`, `status`, `serve`, `export`, `import`                   |
 
 ## Known gaps (prototype)
 
 - Reviews run one at a time, so a long review delays polling of the other repos.
-- A failed run is recorded but never retried automatically. Re-running it means deleting
-  the row.
+- A billable failure, or a head that used up its free retries, stays done. Re-running it
+  means deleting its rows.
 - The cap is checked before each run. One run can still overshoot by up to its own
   per-run ceiling, because lintro stops at a chunk boundary.
 - Cost is lintro's estimate (`cost_basis` says which kind), not a provider invoice.
-- There is no dashboard, webhook intake or code map yet.
+- There is no real dashboard (the status page is a plain window onto the data), no
+  webhook intake and no code map yet.

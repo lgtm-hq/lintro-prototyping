@@ -12,6 +12,7 @@ from typing import Any
 from lintro_service.budget import Budget, month_of
 from lintro_service.config import ServiceConfig
 from lintro_service.github import GitHubClient, GitHubError, PullRequest
+from lintro_service.retry import HeadAction, RetryPolicy, is_free_failure, next_action
 from lintro_service.runner import ReviewOutcome, ReviewRequest, ReviewRunner
 from lintro_service.store import RepoStore, RunRecord, RunStatus
 
@@ -98,6 +99,7 @@ def record_from_outcome(
     usage = meta.get("token_usage") or {}
     findings = envelope.get("findings") or []
     ok = outcome.exit_code == 0 and bool(envelope) and "error" not in envelope
+    error = outcome.error
     cost = _num(meta.get("cost_estimate_usd"))
     if not envelope and outcome.state:
         # No envelope (crash, timeout after a checkpoint): fall back to the
@@ -125,6 +127,8 @@ def record_from_outcome(
         result=outcome.envelope,
         posted=posted,
         exit_code=outcome.exit_code,
+        retryable=not ok
+        and is_free_failure(envelope=envelope, cost_usd=cost, error=error),
     )
 
 
@@ -152,6 +156,28 @@ class Service:
         self.runner = runner
         self.clock = clock
         self.budget = Budget(config.monthly_cap_usd, config.per_run_cap_usd)
+        self.retry = RetryPolicy(config.retry_max_attempts, config.retry_base_seconds)
+
+    def _action(self, store: RepoStore, pr_number: int, head_sha: str) -> HeadAction:
+        """Return what to do with a head, from its stored history."""
+        now = self.clock()
+        return next_action(
+            store.head_history(pr_number=pr_number, head_sha=head_sha),
+            now=datetime.fromisoformat(now),
+            month=month_of(now),
+            policy=self.retry,
+        )
+
+    def _retry_pending(self, store: RepoStore) -> bool:
+        """Return whether a free failure is still waiting for a retry.
+
+        While one is, the listing is fetched unconditionally: a ``304`` would
+        otherwise hide the unchanged head the retry is waiting on.
+        """
+        return any(
+            self._action(store, pr, sha) is not HeadAction.DONE
+            for pr, sha in store.retry_candidates()
+        )
 
     def poll_once(self) -> PollStats:
         """Run one polling pass over every configured repository.
@@ -173,7 +199,7 @@ class Service:
         with RepoStore.open(data_dir=self.config.data_dir, repo=repo) as store:
             listing = self.github.list_open_pulls(
                 repo=repo,
-                etag=store.etag(_PULLS_KEY),
+                etag="" if self._retry_pending(store) else store.etag(_PULLS_KEY),
             )
             stats.requests += listing.requests
             stats.rate_remaining = listing.rate_remaining
@@ -222,11 +248,7 @@ class Service:
         if pull.draft and not self.config.include_drafts:
             return
         month = month_of(self.clock())
-        if store.has_handled(
-            pr_number=pull.number,
-            head_sha=pull.head_sha,
-            month=month,
-        ):
+        if self._action(store, pull.number, pull.head_sha) is not HeadAction.REVIEW:
             return
         if pull.from_fork:
             self._skip(
@@ -281,11 +303,12 @@ class Service:
             )
         stats.reviewed.append((store.repo, pull.number, pull.head_sha))
         log.info(
-            "%s#%s %s %s verdict=%s findings=%d cost=%.4f",
+            "%s#%s %s %s%s verdict=%s findings=%d cost=%.4f",
             store.repo,
             pull.number,
             pull.head_sha[:8],
             record.status,
+            " (will retry)" if record.retryable else "",
             record.verdict or "-",
             len(record.findings),
             record.cost_usd,

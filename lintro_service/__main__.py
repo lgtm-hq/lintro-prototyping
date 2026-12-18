@@ -10,12 +10,19 @@ from pathlib import Path
 import click
 
 from lintro_service.archive import ArchiveError, export_repo, import_repo
-from lintro_service.budget import Budget, month_of
+from lintro_service.budget import month_of
 from lintro_service.config import ServiceConfig
 from lintro_service.github import HttpGitHubClient
+from lintro_service.report import (
+    Report,
+    build_report,
+    render_html,
+    render_text,
+    report_json,
+    serve,
+)
 from lintro_service.runner import LintroReviewRunner
 from lintro_service.service import Service, utc_now
-from lintro_service.store import RepoStore, repo_store_path
 
 __all__ = ["main"]
 
@@ -77,25 +84,39 @@ def poll_once_command() -> None:
     )
 
 
-@main.command("status")
-def status_command() -> None:
-    """Print this month's spend and the last runs per repository."""
+def _report() -> Report:
+    """Build a fresh read-only report from the environment's config."""
     config = ServiceConfig.from_env()
-    month = month_of(utc_now())
-    budget = Budget(config.monthly_cap_usd, config.per_run_cap_usd)
-    spent = budget.spent(data_dir=config.data_dir, repos=config.repos, month=month)
-    click.echo(f"{month}: spent {spent:.4f} of {config.monthly_cap_usd:.2f} USD")
-    for repo in config.repos:
-        if not repo_store_path(config.data_dir, repo).is_file():
-            click.echo(f"{repo}: no store yet")
-            continue
-        with RepoStore.open(data_dir=config.data_dir, repo=repo) as store:
-            for row in store.runs()[-10:]:
-                click.echo(
-                    f"{repo}#{row['pr_number']} {row['head_sha'][:8]} {row['status']} "
-                    f"verdict={row['verdict'] or '-'} findings={row['findings_count']} "
-                    f"cost={row['cost_usd']:.4f} {row['finished_at']}",
-                )
+    return build_report(
+        data_dir=config.data_dir,
+        repos=config.repos,
+        cap_usd=config.monthly_cap_usd,
+        month=month_of(utc_now()),
+    )
+
+
+@main.command("status")
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["text", "json", "html"]),
+    default="text",
+    show_default=True,
+)
+def status_command(fmt: str) -> None:
+    """Print month-to-date spend and every run per repository (read-only)."""
+    report = _report()
+    renderers = {"text": render_text, "json": report_json, "html": render_html}
+    click.echo(renderers[fmt](report))
+
+
+@main.command("serve")
+@click.option("--host", default="127.0.0.1", show_default=True)
+@click.option("--port", default=8787, show_default=True, type=int)
+def serve_command(host: str, port: int) -> None:
+    """Serve the status page (read-only) at http://HOST:PORT/."""
+    logging.getLogger("lintro_service").info("status page on http://%s:%s/", host, port)
+    serve(host=host, port=port, build=_report)
 
 
 @main.command("export")

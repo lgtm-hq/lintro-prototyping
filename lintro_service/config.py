@@ -92,6 +92,8 @@ class ServiceConfig:
         model: Optional ``ai.model`` overlay.
         depth: Review depth passed to ``lintro review``.
         review_timeout_seconds: Wall-clock bound on one review subprocess.
+        retry_max_attempts: Free failures before a head is given up on.
+        retry_base_seconds: First retry delay; doubles per failure.
         github_token: Token for the GitHub API, ``gh`` and ``git fetch``.
         provider_secrets: Provider credentials handed to the review only.
     """
@@ -108,6 +110,8 @@ class ServiceConfig:
     model: str = ""
     depth: int = 1
     review_timeout_seconds: int = 1800
+    retry_max_attempts: int = 3
+    retry_base_seconds: int = 300
     github_token: str = field(default="", repr=False)
     provider_secrets: Mapping[str, str] = field(default_factory=dict, repr=False)
 
@@ -147,6 +151,10 @@ class ServiceConfig:
             depth=int(env.get("LINTRO_SERVICE_DEPTH", "1")),
             review_timeout_seconds=int(
                 env.get("LINTRO_SERVICE_REVIEW_TIMEOUT_SECONDS", "1800"),
+            ),
+            retry_max_attempts=int(env.get("LINTRO_SERVICE_RETRY_MAX", "3")),
+            retry_base_seconds=int(
+                env.get("LINTRO_SERVICE_RETRY_BASE_SECONDS", "300"),
             ),
             github_token=read_secret("GITHUB_TOKEN", env),
             provider_secrets=secrets,
