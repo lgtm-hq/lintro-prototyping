@@ -1929,8 +1929,7 @@ _EVIDENCE_CALLER_IF_ALLOWLIST: dict[str, str] = without_removed(
             "needs.resolve.outputs.action == 'publish' && github.ref == 'refs/heads/main'"
         ),
         "docker-tools-publish.yml::tools-image": "",
-    }
-,
+    },
 )
 
 

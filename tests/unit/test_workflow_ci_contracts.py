@@ -1259,8 +1259,7 @@ _MAIN_PUSH_CONCURRENCY_MUTEXES: dict[str, dict[str, object]] = without_removed(
         },
         # GHCR promotion mutex: queue: max keeps every waiting promotion.
         "docker-ci.yml:publish": {"cancel-in-progress": False, "queue": "max"},
-    }
-,
+    },
 )
 
 _NON_PR_EVENTS = ("push", "merge_group", "schedule", "workflow_dispatch")
