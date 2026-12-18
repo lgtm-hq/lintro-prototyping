@@ -1,0 +1,64 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: Maintenance - PR Comment Cleanup
+# Manual workflow to clean up automated comments from PRs (coverage reports, etc.).
+# Helps maintain clean PR comment history by removing outdated bot comments.
+
+'on':
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: 'Pull request number to clean comments on'
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Environment setup
+        uses: ./.github/actions/setup-env
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Skip external tools - this workflow only needs Python for scripts
+          BOOTSTRAP_SKIP_INSTALL_TOOLS: '1'
+
+      - name: Delete previous Coverage comments
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: scripts/ci/github/post-pr-delete-previous.sh '<!-- coverage-report -->'
+
+      - name: Delete previous Lintro analysis comments
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: scripts/ci/github/post-pr-delete-previous.sh '<!-- lintro-report -->'

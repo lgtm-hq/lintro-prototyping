@@ -1,0 +1,129 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: Testing - Built Package Validation
+# Tests lintro installed from built distributions (wheel and sdist) rather than
+# editable mode. This catches packaging issues like circular imports, missing files,
+# and entry point errors that only manifest when installed as a dependency.
+
+'on':
+  push:
+    branches: [main]
+    paths:
+      - '**.py'
+      - pyproject.toml
+      - MANIFEST.in
+      - .github/workflows/test-built-package.yml
+      - scripts/ci/test-*.sh
+  pull_request:
+    branches: [main]
+    paths:
+      - '**.py'
+      - pyproject.toml
+      - MANIFEST.in
+      - scripts/ci/test-*.sh
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  test-package-install:
+    name: Validate ${{ matrix.package-type }} installation
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        package-type: [wheel, sdist]
+        include:
+          - package-type: wheel
+            build-flag: --wheel
+          - package-type: sdist
+            build-flag: --sdist
+    # On push, github.ref is `refs/heads/main` for every commit, so keying the
+    # group on it collapses consecutive merges into a single slot and
+    # cancel-in-progress kills the earlier commit's validation (#1673).
+    # github.sha is unique per commit, so pushes no longer cancel each other.
+    # Other events keep github.ref: for pull_request it is `refs/pull/<n>/merge`,
+    # already unique per PR, so a force-push still supersedes that PR's run.
+    concurrency:
+      group: >-
+        built-package-${{ matrix.package-type }}-${{ github.event_name ==
+        'push' && github.sha || github.ref }}
+      cancel-in-progress: true
+    defaults:
+      run:
+        shell: bash
+    if: >-
+      github.event_name != 'pull_request' ||
+      github.event.pull_request.draft == false
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Egress audit (allowlist verification)
+        env:
+          EGRESS_ALLOWED_ENDPOINTS: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+        run: scripts/ci/maintenance/egress-audit-lite.sh "true"
+
+      - name: Cache uv dependencies
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/uv
+          key: uv-${{ runner.os }}-${{ hashFiles('pyproject.toml') }}
+          restore-keys: |
+            uv-${{ runner.os }}-
+
+      - name: Environment setup
+        uses: ./.github/actions/setup-env
+        with:
+          python-version: '3.15'
+        env:
+          BOOTSTRAP_SKIP_SYNC: '1'
+          BOOTSTRAP_SKIP_INSTALL_TOOLS: '1'
+
+      - name: Build ${{ matrix.package-type }}
+        run: uv build ${{ matrix.build-flag }} --out-dir dist/
+
+      - name: Create isolated test environment
+        run: bash scripts/ci/test-venv-setup.sh
+
+      - name: Install ${{ matrix.package-type }} in isolated environment
+        run: bash scripts/ci/test-install-package.sh ${{ matrix.package-type }}
+
+      - name: Verify package imports
+        run: bash scripts/ci/test-verify-imports.sh ${{ matrix.package-type }}
+
+      - name: Verify CLI entry points
+        run: bash scripts/ci/test-verify-cli.sh
+
+      - name: Run built package integration test (wheel only)
+        if: matrix.package-type == 'wheel'
+        run: bash scripts/ci/test-built-package-integration.sh

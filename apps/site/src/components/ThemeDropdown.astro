@@ -1,0 +1,400 @@
+---
+import { DEFAULT_THEME, themeSwatches, themeTriggerLabels } from '../data/themes';
+
+const defaultSwatch = themeSwatches[DEFAULT_THEME] ?? '#e9a21b';
+const defaultLabel = themeTriggerLabels[DEFAULT_THEME] ?? 'GitHub Light';
+---
+
+<div class="theme-picker js-only" id="theme-picker" data-pagefind-ignore>
+  <button
+    type="button"
+    class="theme-picker-trigger"
+    id="theme-picker-trigger"
+    aria-expanded="false"
+    aria-controls="theme-picker-panel"
+    aria-labelledby="theme-picker-action theme-picker-label"
+  >
+    <span class="sr-only" id="theme-picker-action">
+      Select theme:
+    </span>
+    <span
+      class="theme-swatch theme-swatch-current"
+      id="theme-picker-swatch"
+      style={`background: ${defaultSwatch}`}
+      aria-hidden="true"
+    ></span>
+    <span class="theme-picker-label" id="theme-picker-label">
+      {defaultLabel}
+    </span>
+    <svg class="theme-picker-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+      <path
+        d="M2.5 4.5 6 8l3.5-3.5"
+        fill="none"
+        stroke="currentColor"
+        stroke-width="1.5"
+        stroke-linecap="round"
+      />
+    </svg>
+  </button>
+
+  <div class="theme-picker-panel" id="theme-picker-panel" hidden>
+    <div class="theme-picker-listbox" id="theme-picker-listbox" role="listbox" aria-label="Themes">
+      <button
+        type="button"
+        class="theme-picker-option"
+        id="theme-option-system"
+        role="option"
+        data-theme-preference="system"
+        aria-selected="true"
+        tabindex="0"
+      >
+        <span class="theme-swatch" aria-hidden="true"></span>
+        <span class="theme-picker-option-label">Follow system</span>
+        <span class="theme-picker-mode" aria-hidden="true">
+          Auto
+        </span>
+        <svg
+          class="theme-picker-check"
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          aria-hidden="true"
+        >
+          <path
+            d="M20 6 9 17l-5-5"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.5"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+          />
+        </svg>
+      </button>
+    </div>
+    <div class="theme-picker-footer">
+      <button
+        type="button"
+        class="code-view-toggle"
+        id="global-plain-code-toggle"
+        data-code-view-toggle
+        aria-pressed="false"
+        title="Show code without syntax colors"
+      >
+        <span>Plain code</span>
+        <span class="code-view-toggle-state" id="plain-code-state" aria-hidden="true">
+          Off
+        </span>
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+  import { themeMenuGroups, type ThemeMenuItem } from 'virtual:theme-menu';
+  import { bindGlobalCodeViewToggle } from '../lib/code-view.mjs';
+
+  const themeLookup = new Map<string, ThemeMenuItem>();
+  for (const group of themeMenuGroups) {
+    for (const theme of group.themes) themeLookup.set(theme.id, theme);
+  }
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  let themePickerDocumentListenersBound = false;
+  const themePickerControllers = new WeakMap<
+    Element,
+    { close: () => void; syncActive: (themeId: string) => void }
+  >();
+
+  function createCheckIcon(): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('class', 'theme-picker-check');
+    svg.setAttribute('width', '14');
+    svg.setAttribute('height', '14');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const path = document.createElementNS(SVG_NS, 'path');
+    path.setAttribute('d', 'M20 6 9 17l-5-5');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '2.5');
+    path.setAttribute('stroke-linecap', 'round');
+    path.setAttribute('stroke-linejoin', 'round');
+    svg.append(path);
+    return svg;
+  }
+
+  function buildThemeGroupsDom(listbox: HTMLElement): void {
+    if (listbox.dataset.groupsBuilt === 'true') return;
+    listbox.dataset.groupsBuilt = 'true';
+    const fragment = document.createDocumentFragment();
+    for (const group of themeMenuGroups) {
+      const groupEl = document.createElement('div');
+      groupEl.className = 'theme-picker-group';
+      groupEl.setAttribute('role', 'group');
+      const headingId = `theme-group-${group.id}`;
+      groupEl.setAttribute('aria-labelledby', headingId);
+
+      const labelEl = document.createElement('p');
+      labelEl.className = 'theme-picker-group-label';
+      labelEl.id = headingId;
+      labelEl.setAttribute('aria-hidden', 'true');
+      labelEl.textContent = group.label;
+      groupEl.append(labelEl);
+
+      for (const theme of group.themes) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'theme-picker-option';
+        button.id = `theme-option-${theme.id}`;
+        button.setAttribute('role', 'option');
+        button.dataset.themeId = theme.id;
+        button.dataset.themeLabel = theme.label;
+        button.dataset.themeSwatch = theme.swatch;
+        button.setAttribute('aria-selected', 'false');
+        button.tabIndex = -1;
+
+        const swatch = document.createElement('span');
+        swatch.className = 'theme-swatch';
+        swatch.style.background = theme.swatch;
+        swatch.setAttribute('aria-hidden', 'true');
+
+        const name = document.createElement('span');
+        name.className = 'theme-picker-option-label';
+        name.textContent = theme.label;
+
+        const mode = document.createElement('span');
+        mode.className = 'theme-picker-mode';
+        mode.setAttribute('aria-hidden', 'true');
+        mode.textContent = theme.appearance === 'light' ? 'Light' : 'Dark';
+
+        button.append(swatch, name, mode, createCheckIcon());
+        groupEl.append(button);
+      }
+
+      fragment.append(groupEl);
+    }
+    listbox.append(fragment);
+  }
+
+  function onThemePickerDocumentClick(event: MouseEvent): void {
+    const picker = document.getElementById('theme-picker');
+    if (!picker || picker.contains(event.target as Node)) return;
+    themePickerControllers.get(picker)?.close();
+  }
+
+  function onThemePickerDocumentKeydown(event: KeyboardEvent): void {
+    const picker = document.getElementById('theme-picker');
+    const trigger = document.getElementById('theme-picker-trigger');
+    const listbox = document.getElementById('theme-picker-listbox');
+    if (!picker || !trigger || !listbox || !picker.classList.contains('is-open')) return;
+
+    const activeEl = document.activeElement;
+    if (
+      activeEl &&
+      activeEl !== trigger &&
+      !picker.contains(activeEl) &&
+      !trigger.contains(activeEl)
+    ) {
+      return;
+    }
+
+    if (event.key === 'Escape') {
+      themePickerControllers.get(picker)?.close();
+      trigger.focus();
+      return;
+    }
+
+    if (activeEl instanceof HTMLElement && activeEl.id === 'global-plain-code-toggle') {
+      return;
+    }
+
+    const options = Array.from(listbox.querySelectorAll<HTMLButtonElement>('.theme-picker-option'));
+    const activeId = listbox.getAttribute('aria-activedescendant');
+    let activeIndex = options.findIndex((option) => option.id === activeId);
+    if (activeIndex < 0) {
+      activeIndex = options.findIndex((option) => option.getAttribute('aria-selected') === 'true');
+    }
+    if (activeIndex < 0) activeIndex = 0;
+
+    const moveActive = (nextIndex: number): void => {
+      const option = options[nextIndex];
+      if (!option) return;
+      listbox.setAttribute('aria-activedescendant', option.id);
+      for (const candidate of options) {
+        const isFocused = candidate === option;
+        candidate.tabIndex = isFocused ? 0 : -1;
+        candidate.classList.toggle('is-keyboard-active', isFocused);
+      }
+      option.focus();
+    };
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveActive((activeIndex + 1) % options.length);
+      return;
+    }
+
+    if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveActive((activeIndex - 1 + options.length) % options.length);
+      return;
+    }
+
+    if (event.key === 'Home') {
+      event.preventDefault();
+      moveActive(0);
+      return;
+    }
+
+    if (event.key === 'End') {
+      event.preventDefault();
+      moveActive(options.length - 1);
+      return;
+    }
+
+    if (event.key === 'Enter' || event.key === ' ') {
+      if (activeEl === trigger) return;
+      const active = options[activeIndex];
+      if (!active) return;
+      event.preventDefault();
+      active.click();
+    }
+  }
+
+  function onTurboThemeApplied(event: Event): void {
+    const themeId = (event as CustomEvent<{ themeId: string }>).detail?.themeId;
+    if (!themeId) return;
+    const picker = document.getElementById('theme-picker');
+    if (!picker || picker.dataset.bound !== 'true') return;
+    themePickerControllers.get(picker)?.syncActive(themeId);
+  }
+
+  function syncPlainCodeLabel(): void {
+    const state = document.getElementById('plain-code-state');
+    if (state) {
+      state.textContent = document.documentElement.dataset.codeView === 'plain' ? 'On' : 'Off';
+    }
+  }
+
+  function initThemePicker(): void {
+    const picker = document.getElementById('theme-picker');
+    const trigger = document.getElementById('theme-picker-trigger');
+    const panel = document.getElementById('theme-picker-panel');
+    const listbox = document.getElementById('theme-picker-listbox');
+    const swatch = document.getElementById('theme-picker-swatch');
+    const label = document.getElementById('theme-picker-label');
+    const plainCodeButton = document.getElementById('global-plain-code-toggle');
+
+    if (
+      !picker ||
+      !trigger ||
+      !panel ||
+      !listbox ||
+      !swatch ||
+      !label ||
+      picker.dataset.bound === 'true'
+    )
+      return;
+    picker.dataset.bound = 'true';
+
+    if (plainCodeButton instanceof HTMLButtonElement) {
+      bindGlobalCodeViewToggle(plainCodeButton);
+      syncPlainCodeLabel();
+      plainCodeButton.addEventListener('click', syncPlainCodeLabel);
+    }
+
+    const syncActive = (themeId: string): void => {
+      const meta = themeLookup.get(themeId);
+      if (meta) {
+        label.textContent = meta.label;
+        swatch.style.background = meta.swatch;
+      }
+      const options = Array.from(
+        listbox.querySelectorAll<HTMLButtonElement>('.theme-picker-option')
+      );
+      const isSystem = document.documentElement.dataset.themePreference === 'system';
+      for (const option of options) {
+        const isSelected = isSystem
+          ? option.dataset.themePreference === 'system'
+          : option.dataset.themeId === themeId;
+        option.setAttribute('aria-selected', isSelected ? 'true' : 'false');
+        option.classList.toggle('is-active', isSelected);
+        option.classList.remove('is-keyboard-active');
+        option.tabIndex = isSelected ? 0 : -1;
+      }
+      const selected = options.find((option) => option.getAttribute('aria-selected') === 'true');
+      if (selected) listbox.setAttribute('aria-activedescendant', selected.id);
+    };
+
+    const setOpen = (open: boolean): void => {
+      if (open) {
+        buildThemeGroupsDom(listbox);
+        const current = document.documentElement.getAttribute('data-theme');
+        if (current) syncActive(current);
+      }
+      trigger.setAttribute('aria-expanded', open ? 'true' : 'false');
+      picker.classList.toggle('is-open', open);
+      const options = Array.from(
+        listbox.querySelectorAll<HTMLButtonElement>('.theme-picker-option')
+      );
+      if (open) {
+        panel.removeAttribute('hidden');
+        const selected =
+          options.find((option) => option.getAttribute('aria-selected') === 'true') ?? options[0];
+        if (selected) {
+          listbox.setAttribute('aria-activedescendant', selected.id);
+          for (const option of options) {
+            option.classList.toggle('is-keyboard-active', option === selected);
+          }
+        }
+      } else {
+        panel.setAttribute('hidden', '');
+        listbox.removeAttribute('aria-activedescendant');
+        for (const option of options) {
+          option.classList.remove('is-keyboard-active');
+        }
+      }
+    };
+
+    themePickerControllers.set(picker, { close: () => setOpen(false), syncActive });
+
+    trigger.addEventListener('click', (event) => {
+      event.stopPropagation();
+      setOpen(!picker.classList.contains('is-open'));
+    });
+
+    listbox.addEventListener('click', (event) => {
+      const option = (event.target as Element | null)?.closest<HTMLButtonElement>(
+        '.theme-picker-option'
+      );
+      if (!option) return;
+      if (option.dataset.themePreference === 'system') {
+        (window as Window & { __useSystemTheme?: () => void }).__useSystemTheme?.();
+        setOpen(false);
+        trigger.focus();
+        return;
+      }
+      const themeId = option.dataset.themeId;
+      if (themeId) {
+        const applyTheme = (window as Window & { __applyTheme?: (id: string) => void })
+          .__applyTheme;
+        if (typeof applyTheme === 'function') applyTheme(themeId);
+        setOpen(false);
+        trigger.focus();
+      }
+    });
+
+    if (!themePickerDocumentListenersBound) {
+      document.addEventListener('click', onThemePickerDocumentClick);
+      document.addEventListener('keydown', onThemePickerDocumentKeydown);
+      document.addEventListener('turbo-theme-applied', onTurboThemeApplied);
+      themePickerDocumentListenersBound = true;
+    }
+
+    const initial = document.documentElement.getAttribute('data-theme');
+    if (initial) syncActive(initial);
+  }
+
+  initThemePicker();
+  document.addEventListener('astro:page-load', initThemePicker);
+</script>

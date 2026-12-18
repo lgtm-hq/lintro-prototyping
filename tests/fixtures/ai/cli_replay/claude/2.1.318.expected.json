@@ -1,0 +1,8 @@
+{
+  "content": "pong",
+  "cost_estimate": 0.09215699999999999,
+  "input_tokens": 3,
+  "model": "claude-sonnet-4-6",
+  "output_tokens": 5,
+  "session_id": "75d5ba26-74e0-4612-9b34-24d23bd59a17"
+}

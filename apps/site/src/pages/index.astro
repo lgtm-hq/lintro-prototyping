@@ -1,0 +1,77 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import Workbench from '../components/home/Workbench.astro';
+import InstallPicker from '../components/home/InstallPicker.astro';
+import ToolCatalog from '../components/home/ToolCatalog.astro';
+import AiFeatures from '../components/home/AiFeatures.astro';
+import Comparison from '../components/home/Comparison.astro';
+import ToolStrip from '../components/home/ToolStrip.astro';
+import { TOOL_COUNT, FIXER_COUNT } from '../data/tools-catalog';
+import { MCP_TOOLS } from '../data/home-content';
+import { LINTRO_VERSION, PYTHON_REQUIREMENT } from '../data/lintro-version';
+const base = import.meta.env.BASE_URL;
+---
+
+<BaseLayout
+  title="Lintro · Unified code quality CLI & AI code review"
+  description={`One CLI for ${TOOL_COUNT} linters, formatters, type checkers, and security scanners using your native tool configs — plus optional AI diff review and MCP.`}
+>
+  <div class="synthesis-home container">
+    <header class="compact-intro" data-reveal>
+      <div class="compact-intro-main">
+        <h1>One CLI for your code-quality stack.</h1>
+        <p class="compact-lede">
+          Run {TOOL_COUNT} linters, formatters, type checkers, and security scanners using your
+          native tool configs — with optional AI diff review and MCP.
+        </p>
+      </div>
+      <div class="compact-intro-aside">
+        <p class="release-meta">
+          <span>v{LINTRO_VERSION}</span>
+          <span>MIT licensed</span>
+          <span>Python {PYTHON_REQUIREMENT}</span>
+        </p>
+        <div class="compact-intro-cta">
+          <a class="btn btn-primary" href={`${base}docs/start/getting-started/`}>
+            Get started{' '}
+            <span class="orb" aria-hidden="true">
+              ↗
+            </span>
+          </a>
+          <a class="btn btn-secondary" href={`${base}docs/`}>
+            Browse docs
+          </a>
+        </div>
+      </div>
+    </header>
+    <section aria-label="Explore Lintro" class="synthesis-surface" id="demo" data-reveal>
+      <Workbench />
+      <InstallPicker />
+    </section>
+    <ToolStrip />
+    <section class="instrument-facts" aria-label="Lintro capabilities" data-reveal>
+      {[
+        { value: TOOL_COUNT, label: 'built-in integrations' },
+        { value: FIXER_COUNT, label: 'declare fix support' },
+        { value: MCP_TOOLS.length, label: 'MCP tools over stdio' },
+      ].map(({ value, label }) => (
+        <p>
+          <strong data-count={value} aria-hidden="true">
+            {value}
+          </strong>
+          <span class="sr-only">{value}</span>
+          <span>{label}</span>
+        </p>
+      ))}
+    </section>
+    <section class="synthesis-section" id="tools" aria-label="Tool catalog">
+      <ToolCatalog />
+    </section>
+    <section class="synthesis-section" id="ai" aria-label="AI features" data-reveal>
+      <AiFeatures />
+    </section>
+    <section class="synthesis-section" id="comparison" aria-label="Honest comparison" data-reveal>
+      <Comparison />
+    </section>
+  </div>
+</BaseLayout>

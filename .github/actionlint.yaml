@@ -1,0 +1,26 @@
+---
+# Configuration for actionlint
+# See: https://github.com/rhysd/actionlint/blob/main/docs/config.md
+paths:
+  .github/workflows/docker-ci.yml:
+    ignore:
+      # actionlint v1.7.12 predates GitHub's supported concurrency.queue key.
+      # The publish job's registry mutex uses queue: max so a third main run
+      # cannot replace (cancel) a waiting promotion.
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/ai-review.yml:
+    ignore:
+      # Same gap as docker-ci.yml above (#2241 / #2254): the AI Review job
+      # needs concurrency.queue: max so a burst of pushes across PRs cannot
+      # cancel the one pending review the default queue: single allows
+      # (#2506). Upstream rhysd/actionlint#657 is open and the PR adding the
+      # key, #661, was closed unmerged, so the schema still rejects it.
+      - 'unexpected key "queue" for "concurrency" section'
+self-hosted-runner:
+  # ubuntu-26.04 GitHub-hosted runners are GA, but actionlint <= 1.7.12 (the
+  # version in the Lintro tools image) does not know the labels yet
+  # (rhysd/actionlint#682). Remove these entries once the tools image ships an
+  # actionlint release that includes them.
+  labels:
+    - ubuntu-26.04
+    - ubuntu-26.04-arm

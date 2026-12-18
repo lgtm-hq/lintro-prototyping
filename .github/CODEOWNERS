@@ -1,0 +1,56 @@
+# CODEOWNERS - Define code ownership for pull request reviews
+#
+# Rules are evaluated top-to-bottom; LAST matching pattern wins.
+# To exclude files from review requirements, place them at the end with no owner.
+
+# =============================================================================
+# Global default - all files require maintainer review
+# =============================================================================
+* @lgtm-hq/maintainers @TurboCoder13
+
+# =============================================================================
+# Core package and source code
+# =============================================================================
+/lintro/ @lgtm-hq/maintainers
+/scripts/ @lgtm-hq/maintainers
+
+# =============================================================================
+# CI/CD and GitHub configuration
+# =============================================================================
+/.github/workflows/ @lgtm-hq/maintainers
+/.github/actions/ @lgtm-hq/maintainers
+
+# =============================================================================
+# Documentation
+# =============================================================================
+/docs/ @lgtm-hq/maintainers
+/README.md @lgtm-hq/maintainers
+/CHANGELOG.md @lgtm-hq/maintainers
+
+# =============================================================================
+# Tests
+# =============================================================================
+/tests/ @lgtm-hq/maintainers
+/test_samples/ @lgtm-hq/maintainers
+
+# =============================================================================
+# Dependency files - EXCLUDED from code review requirements
+# These are placed LAST so they override the global owner.
+# This allows Renovate patch automerge to work without blocking on reviews.
+# =============================================================================
+
+# Python dependencies
+pyproject.toml
+requirements*.txt
+uv.lock
+
+# Node dependencies
+package.json
+package-lock.json
+
+# Docker files (often updated by Renovate for base image updates)
+Dockerfile
+Dockerfile.*
+.dockerignore
+docker-compose.yml
+docker-compose.*.yml

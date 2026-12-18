@@ -1,0 +1,182 @@
+---
+# Lintro Configuration
+# https://github.com/lgtm-hq/py-lintro
+#
+# Lintro is the master configuration source for all tools.
+# Native tool configs (.prettierrc, .yamllint, etc.) are used when available.
+
+enforce:
+  line_length: 88
+  # target_python omitted - let ruff infer from requires-python in pyproject.toml
+
+execution:
+  fail_fast: false
+  parallel: true
+  max_workers: 10 # 1-32, defaults to CPU count if omitted
+  # Auto-install Node.js deps if node_modules is missing. Applies only to tools
+  # that need a project dependency tree (tsc, vue-tsc, svelte-check, astro-check);
+  # standalone binaries like prettier and oxlint run without node_modules.
+  auto_install_deps: true
+  # A cold dogfood container can take over 30s to answer `semgrep --version`
+  # (#3083, #2521). The lint job runs through lgtm-ci, which does not forward
+  # LINTRO_VERSION_TIMEOUT into the container, so the budget is set here.
+  version_check_timeout: 120
+  # Record per-tool timings on every dogfood run (#3691). The lint job runs
+  # through lgtm-ci, which cannot pass extra flags, so this stands in for
+  # `--profile`: the table lands in the job log and the `profile` block in the
+  # JSON report. It only renders; it never changes the lint verdict.
+  profile: true
+  # artifacts: ['sarif', 'json']  # Side-channel outputs alongside primary display
+  # Supported: json, csv, markdown, html, sarif, plain
+  # SARIF auto-emits in GitHub Actions even without this
+
+# Fallback configurations for tools without native config files.
+# These are used when no native config (e.g., .prettierrc, .yamllint) is found.
+defaults:
+  prettier:
+    semi: true
+    singleQuote: true
+    tabWidth: 2
+    printWidth: 100
+    trailingComma: 'es5'
+    overrides:
+      - files: '*.md'
+        options:
+          printWidth: 88
+
+  markdownlint:
+    MD013:
+      line_length: 88
+      code_blocks: false
+      tables: false
+
+  yamllint:
+    extends: 'default'
+    rules:
+      comments-indentation: 'disable'
+      comments:
+        min-spaces-from-content: 1
+      truthy:
+        check-keys: true
+      line-length:
+        max: 88
+        allow-non-breakable-inline-mappings: true
+
+  hadolint:
+    ignored: []
+    trusted_registries:
+      - 'docker.io'
+      - 'gcr.io'
+      - 'ghcr.io'
+      - 'quay.io'
+      - 'registry.hub.docker.com'
+
+# Tool enable/disable settings.
+# Full tool configs are in native files (pyproject.toml, etc.)
+# or in the defaults section above.
+tools:
+  # Ruff - Python linter and formatter (config in pyproject.toml [tool.ruff])
+  ruff:
+    enabled: true
+
+  # Black - Python formatter (uses enforce.line_length)
+  black:
+    enabled: true
+
+  # Prettier - Multi-language formatter (defaults above or .prettierrc)
+  prettier:
+    enabled: true
+
+  # Markdownlint - Markdown linter (defaults above or .markdownlint.yaml)
+  markdownlint:
+    enabled: true
+
+  # Yamllint - YAML linter (defaults above or .yamllint)
+  yamllint:
+    enabled: true
+
+  # Bandit - Security linter (config in pyproject.toml [tool.bandit])
+  bandit:
+    enabled: true
+
+  # Hadolint - Dockerfile linter (defaults above or .hadolint.yaml)
+  hadolint:
+    enabled: true
+
+  # Actionlint - GitHub Actions linter
+  actionlint:
+    enabled: true
+
+  # Pydoclint - Python docstring linter
+  pydoclint:
+    enabled: true
+
+  # Import-linter - Python import contracts (config in pyproject.toml
+  # [tool.importlinter]; the contract set is empty for now, see #2290)
+  import-linter:
+    enabled: true
+
+  # Pylint - Python static analysis (config in pyproject.toml [tool.pylint];
+  # only duplicate-code/R0801 is enabled there). Scoped to the tool-definition
+  # package by `[tool.lintro.pylint] include` in pyproject.toml, which also
+  # carries the R0801 ratchet baseline (#2293).
+  pylint:
+    enabled: true
+
+  # Pytest - Test runner (config in pyproject.toml [tool.pytest.ini_options])
+  pytest:
+    enabled: true
+
+# AI-powered issue intelligence.
+# Requires: uv pip install 'lintro[ai]'
+# `lintro chk` generates an AI summary (1 API call). Add --fix for
+# interactive AI fix suggestions.
+# `lintro fmt` generates AI fix suggestions for unfixable issues and
+# a post-fix summary.
+ai:
+  enabled: false
+  review: true
+  # No committed spend ceiling (#2156 rollout). CI forwards
+  # LINTRO_AI_MAX_COST_USD (dogfood operators set `uncapped`); YAML `0`
+  # would be a literal $0 cap.
+  provider: anthropic
+  # Omit `model` and `api_key_env` to take the chosen provider's own defaults;
+  # `lintro doctor` prints the API-key variable in effect and `lintro status`
+  # prints the model in effect. Set them only to override.
+  # default_fix: false      # set true to always run --fix in chk
+  auto_apply: false
+  auto_apply_safe_fixes: true # auto-apply deterministic style fixes (e.g. E501)
+  max_tokens: 4096
+  max_parallel_calls: 5 # 1-20, concurrent API calls for fix generation
+  validate_after_group: false # interactive mode: re-check right after each group
+  show_cost_estimate: true
+  # Lockfiles are regenerated, never hand-edited, and a dependency catch-up
+  # can push the raw diff past the CLI-transport review ceiling (#3283 hit
+  # 1.5 MB with two thirds of it lockfile churn). Keep them out of the diff
+  # the reviewer sees; the manifests they derive from stay in scope.
+  exclude_paths:
+    - uv.lock
+    - '**/uv.lock'
+    - bun.lock
+    - '**/bun.lock'
+    - bun.lockb
+    - '**/bun.lockb'
+    - requirements-semgrep.txt
+
+# AI diff review (`lintro review`).
+review:
+  strictness: balanced # focused | balanced | thorough
+  depth: 1 # 1=checklist, 2=+generated questions, 3=+adversarial (per chunk)
+  sensitivity:
+    migration_notes: null # true/false/null — null uses preset default
+    doc_drift: null
+    test_gaps: null
+  force_semantic_chunking: false # same as --semantic-chunks (~6× agent calls)
+  custom_agents: true # true | false | only — .lintro/review-agents/*.md
+  convergence:
+    # Deterministic re-review stop rule (#2099). null disables it: every round
+    # reviews. Set a float to skip the next round once `stable_rounds`
+    # consecutive rounds have scored below it. `lintro review --full` always
+    # forces a round.
+    threshold: null
+    stable_rounds: 2

@@ -1,0 +1,29 @@
+# Ignore test_samples directory and build artifacts from all linting/formatting
+
+test_samples/
+build
+dist
+node_modules
+.venv
+venv
+env
+# Claude Code project memory and config (not source code)
+.claude
+# Sparse lgtm-ci tooling checkout for reusable workflow scripts (not project source)
+.lgtm-ci-tooling
+
+__pycache__
+.lintro/*
+# Astro / Vitest / turbo-themes artifacts under apps/site (generated at build or test time)
+apps/site/.astro/
+apps/site/coverage/
+apps/site/dist/
+apps/site/public/assets/css/
+apps/site/public/assets/font-licenses.txt
+apps/site/node_modules/
+# Docs content + route map generated from docs/ by migrate-docs-content.py
+apps/site/src/content/docs/
+apps/site/src/generated/
+# Generated browser evidence, never source input for lint tools.
+apps/site/playwright-report/
+apps/site/test-results/

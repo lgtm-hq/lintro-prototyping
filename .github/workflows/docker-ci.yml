@@ -1,0 +1,1705 @@
+# SPDX-License-Identifier: MIT
+# For license details, see the repository root LICENSE file.
+---
+name: CI - Docker
+
+# Docker build once → dogfooding quality (reusable-quality-lint + CI image) →
+# integration tests → security audit → publish (main).
+#
+# Path filtering: 🐳 Build Docker Images, 🔐 Security Audit, and
+# 🧪 Docker Integration Tests are required checks (org ruleset
+# checks-py-lintro), so this workflow must report on every PR — an
+# on.<event>.paths filter would leave those contexts absent and deadlock
+# merges (see codeql.yml and lgtm-ci docs/workflow-contract.md,
+# "Required-check-safe conditional workflows"). Instead the `changes` job
+# classifies the PR diff and the heavy jobs early-exit green when only
+# docs changed. merge_group, push, and workflow_dispatch always run the
+# full pipeline.
+#
+# Deny-by-default classification (#1369): pipeline relevance is decided by
+# scripts/ci/resolve-pipeline-relevance.sh from the PR's changed-file list
+# against a small skip-list ('**/*.md', 'docs/**', 'assets/**', with
+# 'test_samples/**' and 'docs/.markdownlint-cli2.jsonc' carved out as
+# pipeline-relevant) — pipeline=false only when EVERY changed file is
+# skippable. There is no allow-list of relevant paths to rot: new
+# top-level directories, configs, and file types trigger the pipeline by
+# default, and the skip-list only grows deliberately (drift test in
+# tests/unit/test_workflow_wiring.py).
+#
+# Version-bump PRs (#1362): the `changes` job also classifies automated
+# release version-bump PRs (release-version-pr.yml) via
+# scripts/ci/release-bump-only.sh — identity signals (bot author, title,
+# release/v* branch) nominate, a diff allowlist decides (only the version
+# stamp in pyproject.toml / uv.lock / lintro/__init__.py plus CHANGELOG.md
+# may change). Verified bump PRs resolve pipeline=false, so the heavy jobs
+# early-exit green exactly like the docs-only path, with skip-reason
+# "version-bump PR". Only the pull_request run is skipped: the merge push
+# to main still builds and publishes (digest promotion, #1358/#1368), and
+# the release-auto-tag → publish-pypi-on-tag chain is untouched. test-ci.yml
+# still runs the Python matrix on bump PRs so nested required names report
+# (#2108); Docker keeps path-skip because its required checks use static names.
+#
+# Dogfooding lint scope (#1361): the `changes` job also maps the diff to a
+# `full-lint` filter (paths with global lint impact — tool configs, the
+# Docker context, workflows, scripts, lintro itself). PRs that miss the
+# filter lint only the changed files (dogfooding-lint-changed); PRs that hit
+# it, plus merge_group and main pushes, keep the full-repo run
+# (dogfooding-lint). A nightly full-repo backstop lives in
+# dogfood-nightly.yml.
+#
+# Concurrency: pull_request runs share one group per PR and cancel the
+# superseded head. Every push, merge_group or manual run gets its own group
+# (run_id + run_attempt), so main runs execute in parallel and are never
+# cancelled or replaced. #2241 queued main runs behind one another instead
+# (`queue: max`), which turned ~40-minute runs into a multi-hour backlog that
+# timed out the all-checks gate. Parallel main runs are safe for GHCR: each
+# build pushes its own ci-<run_id> tags, sha-* tags are per commit, and the
+# publish job's rolling-tag guard (scripts/ci/resolve-docker-rolling-tags.sh)
+# only moves :main for the current origin/main tip. The publish job keeps a
+# job-level queue so promotions themselves still run one at a time.
+
+'on':
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: >-
+    docker-ci-${{ github.workflow_ref }}-${{ github.event_name }}-${{
+    github.event_name == 'pull_request' && github.event.pull_request.number
+    || github.run_id }}-${{ github.event_name == 'pull_request' && 'pr' ||
+    github.run_attempt }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CACHE_OPTS: mode=max,compression=zstd,oci-mediatypes=true,image-manifest=true
+  # Fork PRs cannot pull a CI-tagged image (fork builds are never pushed to
+  # GHCR), so every dogfooding surface falls back to the newest published
+  # release. THE ONLY PIN SITE IN THIS FILE — the four consumers below read
+  # it, two through `env` directly and two through
+  # `needs.docker-build.outputs.fork-fallback-image` (the `env` context is
+  # not available in `jobs.<id>.with`, so a reusable-workflow input has to
+  # come through a job output). Do not hand-edit: run
+  # `scripts/ci/sync-pinned-release-image.py`, which rewrites this line and
+  # the dogfood-nightly.yml sites as one set. The tag rides alongside the
+  # digest so the pinned release is readable and Renovate has a version to
+  # bump (see the customManager in renovate.json).
+  LINTRO_FORK_FALLBACK_IMAGE: >-
+    ghcr.io/lgtm-hq/py-lintro:0.190.0@sha256:a276707a67beee852580a3b8650c1de0acad041437de48d7487a664b10a71cac
+
+jobs:
+  # Required-check-safe replacement for on.<event>.paths (see header
+  # comment). Only pull_request events are filtered; every other event
+  # resolves pipeline=true. Every layer fails open so a classification
+  # infrastructure failure runs the full pipeline rather than silently
+  # skipping it: resolve-pipeline-relevance.sh resolves pipeline=true when
+  # the changed-file list is unavailable (non-merge HEAD, failed diff),
+  # detect-changes reports all filters true when the diff base is
+  # unresolvable (lint-scope then stays full), and downstream gates compare
+  # != 'false' with !cancelled() so a failed changes job (empty output)
+  # still runs everything. Only an explicit pipeline == 'false' skips work.
+  changes:
+    name: 🔎 Detect Relevant Changes
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      pipeline: ${{ steps.result.outputs.pipeline }}
+      # full|changed — dogfooding lint scope (#1361). `changed` only when a
+      # PR diff explicitly missed the full-lint filter; every failure mode
+      # (missing JSON, failed job → empty output) resolves to full-repo lint.
+      lint-scope: ${{ steps.result.outputs.lint-scope }}
+      # Human-readable reason when pipeline=false ("docs-only change" or
+      # "version-bump PR", #1362); empty when the pipeline runs.
+      skip-reason: ${{ steps.result.outputs.skip-reason }}
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Detect changed paths
+        id: detect
+        if: github.event_name == 'pull_request'
+        # yamllint disable-line rule:line-length
+        uses: lgtm-hq/lgtm-ci/.github/actions/detect-changes@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        with:
+          # Pipeline relevance is NOT decided here (#1369): the resolve
+          # step below computes it deny-by-default from the changed-file
+          # list, so there is no allow-list of relevant paths to rot. This
+          # filter only feeds the lint-scope decision.
+          #
+          # full-lint stays an allow-list deliberately: its rot direction
+          # is soft. A missed global-impact path degrades to changed-files
+          # lint — the PR's own files are still linted with the identical
+          # tool set, and dogfood-nightly.yml runs the full repo as a
+          # backstop — whereas inverting it would require enumerating every
+          # "no global lint impact" leaf path, a larger and less stable
+          # list than this one.
+          filters: |
+            # Paths with GLOBAL lint impact (#1361): touching any of these
+            # forces full-repo dogfooding lint on the PR; PRs that miss this
+            # filter lint only their changed files. Err broad — when in
+            # doubt whether a path can change lint results elsewhere, it
+            # belongs here. Leaf content (tests/, test_samples/, docs
+            # prose, app/npm/tool sources) is covered by changed-files mode.
+            # A full-lint hit can never be pipeline-skipped:
+            # resolve-pipeline-relevance.sh forces pipeline=true when this
+            # filter matches a diff whose files were all skippable.
+            full-lint:
+              # The linter itself: behavior changes affect every file.
+              - 'lintro/**'
+              # CI scripts and workflows drive how lint runs.
+              - 'scripts/**'
+              - '.github/**'
+              # The Docker context builds the lint image and its tool stack.
+              - 'Dockerfile'
+              - 'docker/**'
+              - 'docker-compose.yml'
+              - '.dockerignore'
+              # Build/packaging metadata feeding tool resolution.
+              - 'justfile'
+              - 'MANIFEST.in'
+              # Isolated semgrep lockfile: a pin bump changes the min version
+              # dogfood enforces for every file.
+              - 'requirements-semgrep.in'
+              - 'requirements-semgrep.txt'
+              # Tool configs and manifests at any depth (pyproject.toml
+              # carries ruff/pydoclint/bandit config; package manifests and
+              # lockfiles steer prettier/osv-scanner; tsconfig steers ts
+              # tooling).
+              - '**/pyproject.toml'
+              - '**/package.json'
+              - '**/tsconfig.json'
+              - '**/tsconfig.*.json'
+              - '**/*.lock'
+              - '**/package-lock.json'
+              - '**/pnpm-lock.yaml'
+              - '**/yarn.lock'
+              - '**/bun.lockb'
+              # Nested non-dot tool configs (dotfile configs at any depth
+              # are covered by '**/.*' below).
+              - '**/ruff.toml'
+              - '**/setup.cfg'
+              - '**/pytest.ini'
+              - '**/Dockerfile*'
+              - 'pytest.ini'
+              - '.node-version'
+              # Dotfiles are tool config by convention — root and nested
+              # (e.g. .lintro-config.yaml, .yamllint, .prettierrc.json,
+              # docs/.markdownlint-cli2.jsonc). dorny sets dot:true.
+              - '.*'
+              - '**/.*'
+              # Any config-shaped root file (defense-in-depth for new
+              # top-level configs).
+              - '*.toml'
+              - '*.yaml'
+              - '*.yml'
+              - '*.json'
+              - '*.jsonc'
+              - '*.ini'
+              - '*.cfg'
+      - name: Check for release version-bump PR
+        # Nominate-then-verify (#1362): identity signals (release-bot
+        # author, chore(release) title, release/v* branch) only nominate;
+        # the script's diff allowlist decides. Fails closed to
+        # release-bump=false on anything unexpected, so the full pipeline
+        # runs. continue-on-error keeps a script failure from turning the
+        # fail-open changes job into a hard failure.
+        id: bump
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          HEAD_REF: ${{ github.head_ref }}
+        run: scripts/ci/release-bump-only.sh
+      - name: Resolve pipeline relevance
+        # Deny-by-default (#1369): the script derives the PR's changed-file
+        # list from the merge-commit checkout (HEAD^1..HEAD; requires the
+        # fetch-depth: 0 checkout above) and resolves pipeline=false only
+        # when every file matches the skip-list. CHANGES_JSON feeds the
+        # lint-scope decision only.
+        id: result
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGES_JSON: ${{ steps.detect.outputs.changes }}
+          RELEASE_BUMP: ${{ steps.bump.outputs.release-bump }}
+        run: scripts/ci/resolve-pipeline-relevance.sh
+
+  # Lockfile drift gate (#2436). requirements-semgrep.txt is compiled from
+  # requirements-semgrep.in by scripts/ci/compile-semgrep-lock.sh and nothing
+  # regenerates it automatically — the Mend-hosted Renovate app never executed
+  # the postUpgradeTasks that used to claim otherwise — so a semgrep bump could
+  # ship a stale lockfile and turn a dozen unrelated jobs red. This check fails
+  # first, alone, and names the command that fixes it.
+  #
+  # Scope: both requirements-semgrep files sit in the `full-lint` path filter
+  # of the changes job above, so lint-scope 'full' is exactly "the diff may
+  # have touched them" (plus harmless extra runs — the check costs under a
+  # minute). Fail-open like every other gate here: an empty lint-scope from a
+  # failed changes job is != 'changed' and still runs the check.
+  #
+  # Not (yet) an org-ruleset required check: this job going red does not by
+  # itself block a merge — docker-build deliberately keeps reporting — but it
+  # is the one named red check that says what happened, and `publish` needs it
+  # to succeed, so a drifted lockfile can never reach GHCR.
+  semgrep-lock:
+    name: 🔐 Semgrep Lockfile Drift
+    needs: [changes]
+    if: >-
+      !cancelled() &&
+      needs.changes.outputs.pipeline != 'false' &&
+      needs.changes.outputs.lint-scope != 'changed'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read # checkout the scripts and the requirements files
+    # Resolution is a single uv metadata pass over ~66 packages; anything
+    # slower than this is a hung network, not a slow resolve.
+    timeout-minutes: 10
+    env:
+      # Exact uv pin (#1487): `version: latest` makes setup-uv resolve through
+      # the astral-sh/versions manifest, the dominant harden-runner timeout
+      # path. Renovate keeps this in step with docker/tools.Dockerfile's
+      # ARG UV_VERSION via the customManager on this line; a contract test
+      # asserts the two stay equal.
+      UV_VERSION: '0.13.17'
+    steps:
+      - name: Harden Runner
+        # astral.sh / releases.astral.sh and the GitHub releases CDN serve the
+        # setup-uv download; pypi.org and files.pythonhosted.org are the
+        # resolution itself (metadata plus the hashes uv pins).
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
+            astral.sh:443
+            releases.astral.sh:443
+            pypi.org:443
+            files.pythonhosted.org:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/ci/check-semgrep-lock.sh
+            scripts/ci/semgrep-lock-lib.sh
+            scripts/ci/compile-semgrep-lock.sh
+            requirements-semgrep.in
+            requirements-semgrep.txt
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Install uv
+        # continue-on-error + retry (#1487, #1513): the artifact URL lookup can
+        # still consult the version manifest, and `publish` needs this job, so
+        # an install flake must not silently skip the GHCR promotion.
+        id: setup-uv
+        continue-on-error: true
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Install uv (retry)
+        if: steps.setup-uv.outcome == 'failure'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+      - name: Check semgrep lockfile drift
+        run: scripts/ci/check-semgrep-lock.sh
+
+  docker-build:
+    name: 🐳 Build Docker Images
+    # Required check (org ruleset checks-py-lintro): the job itself always
+    # runs so the context reports; heavy steps are gated on the `pipeline`
+    # output and the job early-exits green on docs-only PRs. !cancelled()
+    # keeps it running (fail-open, full build) if the changes job failed —
+    # the pipeline output is then empty, which is != 'false' at every step.
+    #
+    # semgrep-lock runs first (#2436) so a stale isolated lockfile is reported
+    # by its own named check in under a minute rather than as a wall of
+    # confusing build failures. The build itself still runs — `!cancelled()`
+    # is deliberate, this is a required check that must always report — but
+    # the drift check is red before the first layer is pulled.
+    needs: [changes, semgrep-lock]
+    if: '!cancelled()'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read # checkout and build context
+      packages: write # push CI-tagged images to GHCR
+    # 40 rather than 30: the `ai` target adds a large base-image pull plus a
+    # second uv sync on top of the full/base builds already in this job.
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    # No job-level concurrency: the workflow-level group already scopes PR
+    # supersession, and a per-ref group here would serialise parallel main
+    # builds and let a third push replace (cancel) the pending one.
+    outputs:
+      is-fork: ${{ steps.fork-check.outputs.is-fork }}
+      # See the "Publish fork-fallback image pin" step below.
+      fork-fallback-image: ${{ steps.fork-fallback.outputs.image }}
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+        # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+        # #2488).
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            docker.io:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            static.rust-lang.org:443
+            bun.sh:443
+            astral.sh:443
+            releases.astral.sh:443
+            sh.rustup.rs:443
+            deb.debian.org:80
+            registry.npmjs.org:443
+            crates.io:443
+            static.crates.io:443
+            index.crates.io:443
+            semgrep.dev:443
+            metrics.semgrep.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check if fork PR
+        id: fork-check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          IS_FORK_PR: ${{ github.event.pull_request.head.repo.fork }}
+        run: scripts/ci/detect-fork-pr.sh
+      # Republishes the workflow-level pin as a job output so the
+      # reusable-workflow callers can reach it (`env` is not an available
+      # context in `jobs.<id>.with`). Written from a step rather than
+      # interpolated straight into `outputs:` so the value cannot be empty:
+      # an empty middle operand is falsy in the consumers' ternary and would
+      # silently select a ci- tag that fork runs never push.
+      - name: Publish fork-fallback image pin
+        id: fork-fallback
+        run: echo "image=$LINTRO_FORK_FALLBACK_IMAGE" >> "$GITHUB_OUTPUT"
+      # Every hosted build, fork or not: the full and ai images outgrow the
+      # stock runner disk and buildkit fails with "no space left on device"
+      # (#3085). Local deletions only, so no new harden-runner endpoints.
+      - name: Free disk space
+        if: needs.changes.outputs.pipeline != 'false'
+        run: scripts/ci/free-disk-space.sh
+      - name: Set up Docker Buildx (fork)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork == 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        with:
+          driver: docker
+      - name: Set up Docker Buildx
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Log in to GitHub Container Registry
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build Docker image (fork)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork == 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: full
+          push: false
+          load: true
+          tags: py-lintro:latest
+          cache-from: type=gha
+          provenance: false
+      - name: Build and push Docker image (GHCR CI tag)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: full
+          push: true
+          tags: ghcr.io/lgtm-hq/py-lintro:ci-${{ github.run_id }}
+          # The nightly resolver verifies this label, not the mutable sha tag.
+          # Override the revision inherited from the tools candidate image.
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: |
+            type=gha
+            type=registry,ref=ghcr.io/lgtm-hq/py-lintro:cache
+          cache-to: >-
+            type=registry,ref=ghcr.io/lgtm-hq/py-lintro:cache,${{ env.CACHE_OPTS }}
+          # The ci-* digest is what `publish` promotes to main/sha-* by digest,
+          # so the provenance and SBOM attached here are what `main` carries
+          # (#2630). Validate-only builds above and below stay unattested.
+          provenance: mode=max
+          sbom: true
+      - name: Build Base Docker image (fork)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork == 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: base
+          push: false
+          load: true
+          tags: py-lintro:base
+          cache-from: type=gha
+          provenance: false
+      - name: Build and push Base Docker image (GHCR CI tag)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: base
+          push: true
+          tags: ghcr.io/lgtm-hq/py-lintro-base:ci-${{ github.run_id }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: |
+            type=gha
+            type=registry,ref=ghcr.io/lgtm-hq/py-lintro-base:cache
+          cache-to: >-
+            type=registry,ref=ghcr.io/lgtm-hq/py-lintro-base:cache,${{ env.CACHE_OPTS }}
+          provenance: mode=max
+          sbom: true
+      # The `ai` variant is published only from docker-build-publish.yml, which
+      # never runs on PRs — so without this step the stage would first build
+      # during a release, and a failure there would surface mid-release. Build
+      # only (no push, no load): the stage's own RUN steps smoke-test all three
+      # agent CLIs as root and under gosu, so a successful build IS the
+      # validation. Needs no registry auth — lintro-ai-tools is public — so it
+      # covers fork PRs too.
+      - name: Build AI Docker image (validation only)
+        if: needs.changes.outputs.pipeline != 'false'
+        # yamllint disable-line rule:line-length
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: ai
+          push: false
+          cache-from: |
+            type=gha
+            type=registry,ref=ghcr.io/lgtm-hq/py-lintro:cache
+          provenance: false
+      - name: Save Docker images to tarball (fork fallback)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork == 'true'
+        run: scripts/docker/save-ci-images-tarball.sh
+      - name: Upload Docker images artifact (fork fallback)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          steps.fork-check.outputs.is-fork == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: docker-images
+          path: /tmp/py-lintro-images.tar
+          retention-days: 1
+      - name: Skip heavy build (pipeline not relevant)
+        if: needs.changes.outputs.pipeline == 'false'
+        env:
+          SKIP_REASON: ${{ needs.changes.outputs.skip-reason }}
+        run: 'echo "skipped: $SKIP_REASON (Docker build)"'
+
+  dogfooding-lint:
+    needs: [changes, docker-build]
+    # Skipped entirely on docs-only PRs (docker-build early-exits green
+    # without pushing a CI image, so there is nothing to lint with).
+    # lint-scope != 'changed' (#1361): PRs whose diff has no global lint
+    # impact hand off to dogfooding-lint-changed below; merge_group, pushes,
+    # dispatches, and any global-impact PR keep this full-repo run. A failed
+    # changes job leaves lint-scope empty, which is != 'changed' — fail-open
+    # to full-repo lint.
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.changes.outputs.pipeline != 'false' &&
+      needs.changes.outputs.lint-scope != 'changed' &&
+      needs.docker-build.result == 'success'
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    permissions:
+      contents: read
+      packages: read # pull lintro-image from GHCR in reusable-quality-lint
+    with:
+      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
+      job-name: '🛠️ Dogfooding Lint'
+      # Disable Semgrep's startup update request; keep scan metrics auto (#2521).
+      semgrep-enable-version-check: '0'
+      # black:timeout=120: the 30s default timed out on the full repo (#2352).
+      # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
+      lintro-tool-options: >-
+        pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+      egress-policy: block
+      # The reusable's enforcing harden-runner step consumes this input
+      # verbatim (the preset+append merge is only exposed as an output), so the
+      # caller repeats the `quality` preset baseline here.
+      # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+      # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+      # #2488).
+      # append (not replace) is deliberate: the merge is deduped first-seen, so
+      # it is a no-op against today's identical `quality` preset, and a host the
+      # preset gains later still reaches the resolved allowlist. It does NOT
+      # make the enforcing step append — this list must stay complete.
+      allowed-endpoints: >
+        github.com:443
+        api.github.com:443
+        codeload.github.com:443
+        release-assets.githubusercontent.com:443
+        objects.githubusercontent.com:443
+        raw.githubusercontent.com:443
+        pipelines.actions.githubusercontent.com:443
+        github-releases.githubusercontent.com:443
+        ghcr.io:443
+        pkg-containers.githubusercontent.com:443
+        docker.io:443
+        registry-1.docker.io:443
+        auth.docker.io:443
+        production.cloudflare.docker.com:443
+        production.cloudfront.docker.com:443
+        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+        pypi.org:443
+        files.pythonhosted.org:443
+        static.rust-lang.org:443
+        bun.sh:443
+        astral.sh:443
+        releases.astral.sh:443
+        sh.rustup.rs:443
+        deb.debian.org:80
+        registry.npmjs.org:443
+        crates.io:443
+        static.crates.io:443
+        index.crates.io:443
+        semgrep.dev:443
+        metrics.semgrep.dev:443
+        api.osv.dev:443
+        api.deps.dev:443
+      allowed-endpoints-mode: append
+      # Same-repo PRs: lint with the image built in this workflow run.
+      # Fork PRs: CI images are not pushed to GHCR (artifact tarball only), so
+      # fall back to the pinned release image — integration tests still use the
+      # fork-built image via the tarball path.
+      # Fork fallback comes from the single LINTRO_FORK_FALLBACK_IMAGE pin at
+      # the top of this file, republished as a docker-build output because
+      # `env` is not available in `jobs.<id>.with`.
+      lintro-image: >-
+        ${{ needs.docker-build.outputs.is-fork == 'true' &&
+        needs.docker-build.outputs.fork-fallback-image
+        || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+
+  # Changed-files dogfooding (#1361): PR-only counterpart of dogfooding-lint
+  # for diffs with no global lint impact (lint-scope == 'changed'). Runs the
+  # same image with the same full tool set and --tool-options — only the
+  # path arguments narrow to the PR's changed files — so tool coverage is
+  # identical and only scope shrinks. Exactly one of dogfooding-lint /
+  # dogfooding-lint-changed runs per pipeline-relevant PR; the
+  # lintro-code-quality gate below mirrors whichever ran.
+  dogfooding-lint-changed:
+    name: 🛠️ Dogfooding Lint (Changed Files)
+    needs: [changes, docker-build]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.changes.outputs.pipeline != 'false' &&
+      needs.changes.outputs.lint-scope == 'changed' &&
+      needs.docker-build.result == 'success'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read # pull the CI lint image from GHCR
+    timeout-minutes: 30
+    outputs:
+      exit-code: ${{ steps.lint.outputs.exit-code }}
+      status: ${{ steps.lint.outputs.status }}
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+        # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+        # #2488).
+        # Same allowlist as the reusable-quality-lint default: the container
+        # sets LINTRO_AUTO_INSTALL_DEPS=1 and may fetch project deps before
+        # linting.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            docker.io:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            static.rust-lang.org:443
+            bun.sh:443
+            astral.sh:443
+            releases.astral.sh:443
+            sh.rustup.rs:443
+            deb.debian.org:80
+            registry.npmjs.org:443
+            crates.io:443
+            static.crates.io:443
+            index.crates.io:443
+            semgrep.dev:443
+            metrics.semgrep.dev:443
+            api.osv.dev:443
+            api.deps.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the script diffs against merge-base(origin/<base>).
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Log in to GitHub Container Registry
+        if: needs.docker-build.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run lintro on changed files
+        id: lint
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          # Must stay in sync with the dogfooding-lint lintro-tool-options
+          # above: identical tool coverage is the contract of changed mode.
+          # black:timeout=120: the 30s default timed out on the full repo (#2352).
+          # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
+          TOOL_OPTIONS: >-
+            pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+          # Same image selection as dogfooding-lint: CI-built image for
+          # same-repo PRs, pinned release digest for forks (no CI push).
+          # Fork fallback comes from the single LINTRO_FORK_FALLBACK_IMAGE
+          # pin at the top of this file.
+          LINTRO_IMAGE: >-
+            ${{ needs.docker-build.outputs.is-fork == 'true' &&
+            env.LINTRO_FORK_FALLBACK_IMAGE
+            || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+        run: scripts/ci/dogfood-changed-files.sh
+      - name: Upload linting report
+        # Same artifact name the full run uploads: dogfooding-pr-comment
+        # downloads `linting-report`, and only one dogfooding job runs per
+        # workflow run, so the name never collides.
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linting-report
+          path: |
+            .lintro/
+            chk-output.txt
+          retention-days: 7
+          if-no-files-found: ignore
+      - name: Upload lint JSON report
+        # Same artifact name and shape the reusable full-repo lint publishes:
+        # the AI review job downloads `linting-json-report` for the exact PR
+        # head and feeds it to `lintro review --lint-report` as linter facts
+        # (#2571). The skip gate below deliberately does not read it for
+        # changed scope. Best-effort: the lint verdict does not depend on it.
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: linting-json-report
+          path: .lintro/artifacts/json/results.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The full run and retry enable --profile via execution.profile in
+  # .lintro-config.yaml (the reusable workflow has no extra-args input).
+  # Both scopes publish the same report. Wait for any retry to overwrite
+  # it, then publish timings independently of the lint and skip verdicts.
+  lint-timings:
+    name: Dogfood Lint Timings
+    needs: [dogfooding-lint, dogfooding-lint-changed, dogfooding_lint_retry]
+    if: >-
+      always() &&
+      !cancelled() &&
+      (needs.dogfooding-lint.result != 'skipped' ||
+      needs.dogfooding-lint-changed.result != 'skipped')
+    continue-on-error: true
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+      - name: Checkout timing publisher
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/publish-lint-timings.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Download lint JSON report
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linting-json-report
+          path: .lintro/artifacts/json
+      - name: Summarize per-tool lint timings
+        run: scripts/ci/publish-lint-timings.py
+      - name: Upload lint timings
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lint-timings
+          path: lint-timings.json
+          retention-days: 90
+          if-no-files-found: ignore
+          overwrite: true
+
+  # No-silent-skip gate (#1510, #2240): the dogfooding jobs above run an
+  # external reusable workflow (no place to add a post-lint step). For a
+  # full-repo run, consume its authoritative JSON artifact instead of running
+  # lintro a second time. Changed-files runs publish JSON for AI review
+  # and timings, so that path retains the gate's existing full-repo
+  # derivation. Runs whenever a CI image
+  # exists (not docs-only) so both PR paths are covered.
+  dogfood-skip-gate:
+    name: 🚦 Dogfood No-Silent-Skip Gate
+    needs:
+      - changes
+      - docker-build
+      - dogfooding-lint
+      - dogfooding-lint-changed
+      # The reusable workflow uploads a fixed artifact name with overwrite:
+      # true. Waiting for the retry makes its latest (authoritative) upload
+      # deterministic when the primary full-repo lint failed.
+      - dogfooding_lint_retry
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.changes.outputs.pipeline != 'false' &&
+      needs.docker-build.result == 'success'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read # pull the CI lint image from GHCR
+    # 30 leaves healthy runs room to complete and fails stalls fast (#1704).
+    timeout-minutes: 30
+    outputs:
+      # Diagnostic only (#1653): 'true' when THIS job's report shows the only
+      # failures were tool-execution timeouts with zero findings anywhere.
+      # Still deliberately NOT wired into code-quality-gate: this job always
+      # lints the full repo, so its verdict is not evidence about the
+      # authoritative lint run (which may be changed-files scoped, and is a
+      # separate run subject to its own timing). Absorbing on it can green a
+      # genuine finding. The gate instead consumes the same verdict computed by
+      # the reusable lint workflow from the authoritative run's own report
+      # (lgtm-ci#746, exposed since v0.63.7) — see code-quality-gate below.
+      timeout-flake: ${{ steps.skips.outputs.timeout-flake }}
+      timed-out-tools: ${{ steps.skips.outputs.timed-out-tools }}
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+        # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+        # #2488).
+        # Same allowlist as dogfooding-lint-changed, plus the artifact results
+        # service: this gate downloads the authoritative lint report (#2963).
+        # Keep blocking egress; the container may fetch project deps too.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            results-receiver.actions.githubusercontent.com:443
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            github-releases.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            docker.io:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            static.rust-lang.org:443
+            bun.sh:443
+            astral.sh:443
+            releases.astral.sh:443
+            sh.rustup.rs:443
+            deb.debian.org:80
+            registry.npmjs.org:443
+            crates.io:443
+            static.crates.io:443
+            index.crates.io:443
+            semgrep.dev:443
+            metrics.semgrep.dev:443
+            api.osv.dev:443
+            api.deps.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download authoritative lint JSON report
+        if: needs.changes.outputs.lint-scope != 'changed'
+        # The reusable lint workflow publishes this fixed artifact name for
+        # both the primary and retry jobs; the retry's overwrite wins because
+        # this gate waits for its terminal state above.
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: linting-json-report
+          path: .lintro/artifacts/json
+      - name: Log in to GitHub Container Registry
+        if: needs.docker-build.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check for silent tool skips
+        id: skips
+        env:
+          # Same tool coverage as the dogfooding run so skip behaviour matches.
+          # black:timeout=120: the 30s default timed out on the full repo (#2352).
+          # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
+          TOOL_OPTIONS: >-
+            pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+          # LINTRO_VERSION_TIMEOUT=120: semgrep's update check stalls past the
+          # 30s probe default under CI egress even though semgrep.dev is
+          # allowlisted (#2216 gate failures). The probe timeout is not the
+          # tool-execution timeout in TOOL_OPTIONS; a missing binary still
+          # fails the probe instantly, so the no-silent-skip gate is intact.
+          LINTRO_VERSION_TIMEOUT: '120'
+          # Same image selection as dogfooding-lint: CI-built image for
+          # same-repo PRs, pinned release digest for forks (no CI push).
+          # Fork fallback comes from the single LINTRO_FORK_FALLBACK_IMAGE
+          # pin at the top of this file.
+          LINTRO_IMAGE: >-
+            ${{ needs.docker-build.outputs.is-fork == 'true' &&
+            env.LINTRO_FORK_FALLBACK_IMAGE
+            || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+          # Full-repo runs download the reusable workflow's report. Changed
+          # scope deliberately leaves this unset: that job publishes only the
+          # human-readable report, and the gate keeps its existing full-repo
+          # derivation so scope-dependent skips are not misclassified.
+          REPORT_JSON: >-
+            ${{ needs.changes.outputs.lint-scope != 'changed' &&
+            '.lintro/artifacts/json/results.json' || '' }}
+          # Memory trace (#1761): this job is repeatedly killed mid-lint with
+          # "runner has received a shutdown signal" + container EOF. Samples
+          # stream into this step's log rather than an artifact, because a
+          # runner death skips later steps and would discard the evidence.
+        run: >-
+          scripts/ci/run-with-memory-trace.sh
+          scripts/ci/dogfood-skip-gate.sh
+
+  # Bounded retry (1 attempt) when the full-repo dogfooding-lint fails —
+  # absorbs runner shutdown (exit 143) and artifact ETIMEDOUT flakes without a
+  # manual workflow rerun (#1313). Only the full-repo run is retried: the
+  # changed-files variant runs when dogfooding-lint is scope-skipped, so this
+  # job keys off dogfooding-lint.result == 'failure' and stays skipped there.
+  dogfooding_lint_retry:
+    needs: [docker-build, dogfooding-lint]
+    if: >-
+      always() &&
+      !cancelled() &&
+      needs.dogfooding-lint.result == 'failure' &&
+      needs.docker-build.result == 'success'
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-quality-lint.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    permissions:
+      contents: read
+      packages: read # pull lintro-image from GHCR in reusable-quality-lint
+    with:
+      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
+      job-name: '🛠️ Dogfooding Lint (retry)'
+      semgrep-enable-version-check: '0'
+      # black:timeout=120: the 30s default timed out on the full repo (#2352).
+      # bandit:timeout=300: 120s timed out repeatedly on main (#3090, #3086).
+      lintro-tool-options: >-
+        pydoclint:timeout=120,black:timeout=120,bandit:timeout=300,prettier:timeout=120,mypy:timeout=120,gitleaks:timeout=120,typos:timeout=120,semgrep:timeout=600,osv_scanner:check_suppressions=false
+      egress-policy: block
+      # The reusable's enforcing harden-runner step consumes this input
+      # verbatim (the preset+append merge is only exposed as an output), so the
+      # caller repeats the `quality` preset baseline here.
+      # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+      # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+      # #2488).
+      # append (not replace) is deliberate: the merge is deduped first-seen, so
+      # it is a no-op against today's identical `quality` preset, and a host the
+      # preset gains later still reaches the resolved allowlist. It does NOT
+      # make the enforcing step append — this list must stay complete.
+      allowed-endpoints: >
+        github.com:443
+        api.github.com:443
+        codeload.github.com:443
+        release-assets.githubusercontent.com:443
+        objects.githubusercontent.com:443
+        raw.githubusercontent.com:443
+        pipelines.actions.githubusercontent.com:443
+        github-releases.githubusercontent.com:443
+        ghcr.io:443
+        pkg-containers.githubusercontent.com:443
+        docker.io:443
+        registry-1.docker.io:443
+        auth.docker.io:443
+        production.cloudflare.docker.com:443
+        production.cloudfront.docker.com:443
+        docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+        pypi.org:443
+        files.pythonhosted.org:443
+        static.rust-lang.org:443
+        bun.sh:443
+        astral.sh:443
+        releases.astral.sh:443
+        sh.rustup.rs:443
+        deb.debian.org:80
+        registry.npmjs.org:443
+        crates.io:443
+        static.crates.io:443
+        index.crates.io:443
+        semgrep.dev:443
+        metrics.semgrep.dev:443
+        api.osv.dev:443
+        api.deps.dev:443
+      allowed-endpoints-mode: append
+      # Same image selection as dogfooding-lint: CI-built image for
+      # same-repo PRs, pinned release digest for forks (no CI push).
+      # Fork fallback comes from the single LINTRO_FORK_FALLBACK_IMAGE pin at
+      # the top of this file, republished as a docker-build output because
+      # `env` is not available in `jobs.<id>.with`.
+      lintro-image: >-
+        ${{ needs.docker-build.outputs.is-fork == 'true' &&
+        needs.docker-build.outputs.fork-fallback-image
+        || format('ghcr.io/lgtm-hq/py-lintro:ci-{0}', github.run_id) }}
+
+  # Rolls the effective dogfooding result up into a single required-check
+  # verdict (#1313). Picks whichever lint attempt is authoritative — the
+  # changed-files job in scope 'changed', otherwise the retry when it ran,
+  # otherwise the full run (scripts/ci/run-code-quality-gate.sh). Docs-only
+  # PRs (pipeline == 'false') report success without a lint run.
+  #
+  # Fail-closed since #2296: runner loss, cancellation, SIGTERM exit 143 and a
+  # tool-execution timeout (#1653) are still classified as infra noise, but
+  # they no longer green the required check — the gate reports
+  # status=no-verdict / infra-flake=true and goes red, and
+  # auto-rerun-on-infra-failure.yml retries the run. The only absorbed class
+  # left is a post-lint job failure on top of a passing lint verdict.
+  code-quality-gate:
+    name: 🚦 Code Quality Gate
+    needs:
+      - changes
+      - docker-build
+      - dogfooding-lint
+      - dogfooding-lint-changed
+      - dogfooding_lint_retry
+    if: >-
+      always() &&
+      !cancelled() &&
+      (
+        github.event_name != 'pull_request' ||
+        github.event.pull_request.draft == false
+      )
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read # sparse checkout of the gate scripts below
+    timeout-minutes: 5
+    outputs:
+      result: ${{ steps.gate.outputs.result }}
+      passed: ${{ steps.gate.outputs.passed }}
+      status: ${{ steps.gate.outputs.status }}
+      exit-code: ${{ steps.gate.outputs.exit-code }}
+      # 'true' when the gate verdict rests on runner noise rather than on a
+      # lint violation. Since #2296 an attempt that produced no lint verdict
+      # fails closed (result=failure, status=no-verdict) and only a post-lint
+      # job failure on top of a passing lint verdict stays green — where
+      # `publish` still refuses to promote the image.
+      infra-flake: ${{ steps.gate.outputs.infra-flake }}
+    steps:
+      - name: Checkout gate scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            scripts/ci/run-code-quality-gate.sh
+            scripts/ci/evaluate-code-quality-gate.sh
+            scripts/ci/assert-required-check.sh
+            scripts/ci/is-infra-flake-failure.sh
+            scripts/ci/summarize-code-quality-gate.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Evaluate and assert code quality gate
+        id: gate
+        env:
+          DOCKER_BUILD_RESULT: ${{ needs.docker-build.result }}
+          # Effective dogfooding result (#1361 scope + #1313 retry): docs-only
+          # PRs report success without a lint run; lint-scope 'changed' selects
+          # the changed-files job; anything else selects the full run. The
+          # retry (full-run only) is folded in below via RETRY_LINT_*.
+          PRIMARY_LINT_RESULT: >-
+            ${{ needs.changes.outputs.pipeline == 'false' && 'success'
+            || needs.changes.outputs.lint-scope == 'changed'
+            && needs.dogfooding-lint-changed.result
+            || needs.dogfooding-lint.result }}
+          RETRY_LINT_RESULT: ${{ needs.dogfooding_lint_retry.result }}
+          PRIMARY_LINT_STATUS: >-
+            ${{ needs.changes.outputs.lint-scope == 'changed'
+            && needs.dogfooding-lint-changed.outputs.status
+            || needs.dogfooding-lint.outputs.status }}
+          PRIMARY_LINT_EXIT_CODE: >-
+            ${{ needs.changes.outputs.lint-scope == 'changed'
+            && needs.dogfooding-lint-changed.outputs.exit-code
+            || needs.dogfooding-lint.outputs.exit-code }}
+          RETRY_LINT_STATUS: ${{ needs.dogfooding_lint_retry.outputs.status }}
+          RETRY_LINT_EXIT_CODE: ${{ needs.dogfooding_lint_retry.outputs.exit-code }}
+          # Tool-execution timeout evidence (#1653, lgtm-ci#746). These come
+          # from the reusable lint workflow, which computes them from the
+          # authoritative run's OWN JSON report, so the verdict belongs to the
+          # attempt it describes. The gate never reads dogfood-skip-gate's
+          # diagnostic verdict: that job always lints the full repo, so its
+          # report is not evidence about a changed-scope authoritative run.
+          #
+          # Changed scope resolves to '' on purpose: dogfooding-lint-changed
+          # publishes no JSON report and therefore no timeout verdict, and a
+          # timeout while linting a handful of files stays red for a human
+          # (decided in #2242, documented in evaluate-code-quality-gate.sh).
+          # The condition is inverted relative to the STATUS/EXIT_CODE pairs
+          # above because '' is falsy in a GitHub ternary and would otherwise
+          # fall through to the full-run value in changed scope.
+          PRIMARY_LINT_TIMEOUT_FLAKE: >-
+            ${{ needs.changes.outputs.lint-scope != 'changed'
+            && needs.dogfooding-lint.outputs.timeout-flake || '' }}
+          PRIMARY_LINT_TIMED_OUT_TOOLS: >-
+            ${{ needs.changes.outputs.lint-scope != 'changed'
+            && needs.dogfooding-lint.outputs.timed-out-tools || '' }}
+          RETRY_LINT_TIMEOUT_FLAKE: >-
+            ${{ needs.dogfooding_lint_retry.outputs.timeout-flake }}
+          RETRY_LINT_TIMED_OUT_TOOLS: >-
+            ${{ needs.dogfooding_lint_retry.outputs.timed-out-tools }}
+        run: scripts/ci/run-code-quality-gate.sh
+      # A fail-closed gate (#2296) goes red for runner loss as well as for a
+      # lint violation, so say which one this was. Runs even when the gate
+      # step failed — that is precisely the case it explains.
+      - name: Explain an infra-flaked gate
+        if: always() && steps.gate.outputs.infra-flake == 'true'
+        env:
+          GATE_INFRA_FLAKE: ${{ steps.gate.outputs.infra-flake }}
+          GATE_STATUS: ${{ steps.gate.outputs.status }}
+          GATE_RESULT: ${{ steps.gate.outputs.result }}
+          # Keep in step with max-reruns in auto-rerun-on-infra-failure.yml.
+          MAX_RERUNS: '3'
+        run: scripts/ci/summarize-code-quality-gate.sh
+
+  dogfooding-pr-comment:
+    # Comments with the outputs of whichever dogfooding attempt is
+    # authoritative: the changed-files job in scope 'changed', otherwise the
+    # retry when it ran, otherwise the full run (#1361 + #1313). The full and
+    # changed-files jobs are mutually exclusive per run.
+    needs: [changes, dogfooding-lint, dogfooding-lint-changed, dogfooding_lint_retry]
+    if: >-
+      always() &&
+      !cancelled() &&
+      (
+        (
+          (
+            needs.dogfooding_lint_retry.result != 'cancelled' &&
+            needs.dogfooding_lint_retry.result != 'skipped' &&
+            needs.dogfooding_lint_retry.outputs.exit-code != '' &&
+            needs.dogfooding_lint_retry.outputs.status != ''
+          ) ||
+          (
+            needs.dogfooding-lint.result != 'cancelled' &&
+            needs.dogfooding-lint.result != 'skipped' &&
+            needs.dogfooding-lint.outputs.exit-code != '' &&
+            needs.dogfooding-lint.outputs.status != ''
+          )
+        ) ||
+        (
+          needs.dogfooding-lint-changed.result != 'cancelled' &&
+          needs.dogfooding-lint-changed.result != 'skipped' &&
+          needs.dogfooding-lint-changed.outputs.exit-code != '' &&
+          needs.dogfooding-lint-changed.outputs.status != ''
+        )
+      ) &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.fork == false &&
+      github.event.pull_request.draft == false
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-publish-quality-summary.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    permissions:
+      contents: read
+      pull-requests: write # post lintro results as PR comment
+    with:
+      exit-code: >-
+        ${{ needs.changes.outputs.lint-scope == 'changed'
+        && needs.dogfooding-lint-changed.outputs.exit-code
+        || (
+          needs.dogfooding_lint_retry.result != 'skipped' &&
+          needs.dogfooding_lint_retry.outputs.exit-code != '' &&
+          needs.dogfooding_lint_retry.outputs.exit-code
+        )
+        || needs.dogfooding-lint.outputs.exit-code }}
+      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
+      job-name: '🛠️ Dogfooding Lint PR Comment'
+      egress-policy: block
+
+  # Org ruleset (checks-py-lintro): lintro-code-quality / 🛠️ Lintro Code Quality
+  # Always-green gate: reports success when the heavy jobs were path-skipped
+  # (docs-only PRs, pipeline == 'false') and mirrors their result when they
+  # ran. A failed changes job fails open — its pipeline output is empty, the
+  # full pipeline runs, and this gate mirrors the real results — so a broken
+  # filter can never skip coverage or green-light an untested merge.
+  lintro-code-quality:
+    needs: [code-quality-gate]
+    if: >-
+      always() &&
+      !cancelled() &&
+      (
+        github.event_name != 'pull_request' ||
+        github.event.pull_request.draft == false
+      )
+    # yamllint disable-line rule:line-length
+    uses: lgtm-hq/lgtm-ci/.github/workflows/reusable-required-check.yml@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+    permissions:
+      contents: read
+    with:
+      tooling-ref: '9f2b1698caade148e31967969a008b96983196cf' # v0.125.0
+      job-name: '🛠️ Lintro Code Quality'
+      runner-image: ubuntu-26.04
+      # Consumes the rolled-up gate verdict (#1313), which itself mirrors
+      # whichever dogfooding attempt ran (#1361). A lint attempt that never
+      # reported a verdict fails closed here (#2296).
+      upstream-result: ${{ needs.code-quality-gate.outputs.result }}
+      passed-output: ${{ needs.code-quality-gate.outputs.passed }}
+      status-output: ${{ needs.code-quality-gate.outputs.status }}
+      status-expected: passed
+      egress-policy: block
+      egress-preset: github-tooling
+
+  security-audit:
+    name: 🔐 Security Audit
+    # Required check: runs whenever docker-build reported success (real or
+    # docs-only early-exit) so the context reports; heavy steps are gated on
+    # the `pipeline` output. !cancelled() keeps it running (fail-open) if
+    # the changes job failed.
+    needs: [changes, docker-build]
+    if: >-
+      !cancelled() &&
+      needs.docker-build.result == 'success'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read # GHCR login and CI image pull steps below
+      pull-requests: write # post-pr-comment step for security audit results
+    timeout-minutes: 15
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+        # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+        # #2488).
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            api.osv.dev:443
+            api.deps.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Log in to GHCR
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull CI image from GHCR
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork != 'true'
+        env:
+          CI_TAG: ci-${{ github.run_id }}
+        run: scripts/ci/testing/pull-ci-docker-images.sh full
+      - name: Download Docker images artifact (fork fallback)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork == 'true'
+        # yamllint disable-line rule:line-length
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: docker-images
+          path: /tmp
+      - name: Load Docker images (fork fallback)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork == 'true'
+        run: scripts/ci/testing/load-ci-docker-images.sh
+      - name: Skip security audit (pipeline not relevant)
+        if: needs.changes.outputs.pipeline == 'false'
+        env:
+          SKIP_REASON: ${{ needs.changes.outputs.skip-reason }}
+        run: 'echo "skipped: $SKIP_REASON (security audit)"'
+      - name: Run security audit
+        id: audit
+        if: needs.changes.outputs.pipeline != 'false'
+        continue-on-error: true
+        run: scripts/ci/security-comment.sh
+      - name: Comment PR with security audit results
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          github.event_name == 'pull_request'
+        continue-on-error: true
+        # yamllint disable-line rule:line-length
+        uses: lgtm-hq/lgtm-ci/.github/actions/post-pr-comment@9f2b1698caade148e31967969a008b96983196cf # v0.125.0
+        with:
+          file: security-audit-comment.txt
+          marker: security-audit-report
+          mode: upsert
+      - name: Fail on vulnerabilities
+        if: steps.audit.outcome == 'failure'
+        run: scripts/ci/fail-on-security-audit.sh
+
+  integration-test:
+    name: 🧪 Docker Integration Tests
+    # Required check (org ruleset checks-py-lintro, context
+    # "🧪 Docker Integration Tests"): runs whenever docker-build reported
+    # success (real or docs-only early-exit) so the context reports; heavy
+    # steps are gated on the `pipeline` output. !cancelled() keeps it running
+    # (fail-open) if the changes job failed.
+    #
+    # The gate has teeth since #465: inside the tools image the suite sets
+    # LINTRO_TOOLS_IMAGE=1 (docker-compose.yml), so a wrapped tool missing
+    # from the image FAILS its integration module instead of skipping it.
+    # That makes pipeline relevance load-bearing — a PR touching code under
+    # lintro/**, tests/**, docker/**, pyproject.toml or uv.lock must resolve
+    # pipeline=true. Deny-by-default classification already gives that: the
+    # skip-list is '**/*.md', 'docs/**' and 'assets/**', so only the prose
+    # inside those trees (a tests/**/*.md, say) is skippable, never the code
+    # under them. tests/scripts/test_shell_scripts.py pins the code paths so
+    # the skip-list can never grow to swallow them. One documented exception
+    # outranks path classification: a PR that release-bump-only.sh verifies as
+    # a pure version bump forces pipeline=false even though it touches
+    # pyproject.toml and uv.lock (#1362).
+    needs: [changes, docker-build]
+    if: >-
+      !cancelled() &&
+      needs.docker-build.result == 'success'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: read # GHCR login and CI image pull steps below
+    timeout-minutes: 45
+    env:
+      LINTRO_OUTPUT_DIR: /tmp/lintro
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+        # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+        # #2488).
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            docker.io:443
+            registry-1.docker.io:443
+            auth.docker.io:443
+            production.cloudflare.docker.com:443
+            production.cloudfront.docker.com:443
+            docker-images-prod.s3.dualstack.us-east-1.amazonaws.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            static.rust-lang.org:443
+            bun.sh:443
+            astral.sh:443
+            releases.astral.sh:443
+            sh.rustup.rs:443
+            deb.debian.org:80
+            registry.npmjs.org:443
+            crates.io:443
+            static.crates.io:443
+            index.crates.io:443
+            semgrep.dev:443
+            metrics.semgrep.dev:443
+            api.osv.dev:443
+            api.deps.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the manifest gate diffs the manifest against the
+          # merge-base with the base branch to tolerate a newly-added tool's
+          # missing binary (#1565); a shallow checkout breaks merge-base.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Log in to GHCR
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork != 'true'
+        # yamllint disable-line rule:line-length
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Pull CI images from GHCR
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork != 'true'
+        env:
+          CI_TAG: ci-${{ github.run_id }}
+        run: scripts/ci/testing/pull-ci-docker-images.sh both
+      - name: Download Docker images artifact (fork fallback)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork == 'true'
+        # yamllint disable-line rule:line-length
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: docker-images
+          path: /tmp
+      - name: Load Docker images (fork fallback)
+        if: >-
+          needs.changes.outputs.pipeline != 'false' &&
+          needs.docker-build.outputs.is-fork == 'true'
+        run: scripts/ci/testing/load-ci-docker-images.sh
+      - name: Skip integration tests (pipeline not relevant)
+        if: needs.changes.outputs.pipeline == 'false'
+        env:
+          SKIP_REASON: ${{ needs.changes.outputs.skip-reason }}
+        run: 'echo "skipped: $SKIP_REASON (integration tests)"'
+      - name: Smoke Test Docker Image
+        if: needs.changes.outputs.pipeline != 'false'
+        run: ./scripts/docker/docker-build-test.sh
+      - name: Smoke Test Base Image
+        if: needs.changes.outputs.pipeline != 'false'
+        run: scripts/docker/smoke-test-base-image.sh
+      - name: Smoke Test Semgrep Scan
+        # `semgrep --version` never reaches the scan path that crashed under
+        # CPython 3.15 with an unlimited hard stack limit (#3618), so run a
+        # real scan of a known violation, as the non-root user, with the
+        # limit set at container launch. The multi-arch publish workflows run
+        # the same script per platform; this is the amd64 PR-time gate.
+        if: needs.changes.outputs.pipeline != 'false'
+        env:
+          IMAGE: py-lintro:latest
+        run: scripts/ci/smoke-test-semgrep-scan.sh
+      - name: Regenerate version artifacts for manifest verification
+        # No-op while the artifacts are committed (#2179); load-bearing once
+        # the flip (epic #2176 phase 4) stops committing them, so the verify
+        # step below reads a manifest that exists in the checkout.
+        if: needs.changes.outputs.pipeline != 'false'
+        run: python3 scripts/ci/generate-tool-versions.py
+      - name: Verify CI image tools against manifest
+        # Manifest-vs-image drift gate (#1511): run verify-manifest-tools.py
+        # inside the freshly built CI image so a manifest entry the image
+        # cannot execute (missing binary or version mismatch) fails the build
+        # instead of surfacing later as a silent dogfooding SKIP (#1505). For
+        # fork PRs this verifies the tarball-loaded fork-built image (also
+        # tagged py-lintro:latest by load-ci-docker-images.sh), so forks gate
+        # on the exact image their integration tests run.
+        #
+        # New-binary-tool bridge enforcement (#2192) and baked-tool
+        # version-bump tolerance (#1582): BASE_REF lets the wrapper compute
+        # tools this PR newly adds (verified in the app image — they must be
+        # bridged in the root Dockerfile if the pinned digest lacks them) or
+        # whose manifest version it bumps (--allow-version-lag) vs the
+        # merge-base. BASE_REF is empty for non-PR events (github.base_ref
+        # is only set on pull_request), so main pushes keep full enforcement;
+        # the fail-closed diff also yields an empty added set if the
+        # merge-base cannot be computed.
+        if: needs.changes.outputs.pipeline != 'false'
+        env:
+          IMAGE: py-lintro:latest
+          BASE_REF: ${{ github.base_ref }}
+        run: scripts/ci/verify-image-manifest-tools.sh
+      - name: Run Docker integration tests
+        # BASE_REF feeds compute-new-manifest-tools.sh inside docker-test.sh so
+        # LINTRO_ALLOW_VERSION_LAG matches the image gate's --allow-version-lag
+        # list. Empty on non-PR events → full min-version enforcement at runtime.
+        if: needs.changes.outputs.pipeline != 'false'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: scripts/docker/run-docker-test-suite.sh
+      - name: Extract test summary
+        if: always() && needs.changes.outputs.pipeline != 'false'
+        run: >-
+          scripts/ci/testing/extract-test-summary.sh
+          test-output.log test-summary.json || true
+      - name: Upload test summary artifact
+        if: always() && needs.changes.outputs.pipeline != 'false'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: test-summary
+          path: test-summary.json
+          retention-days: 30
+          if-no-files-found: warn
+
+  # Publishes by digest promotion (#1358): the ci-${run_id} images that
+  # docker-build pushed and the downstream jobs validated are retagged to
+  # the release tags with `docker buildx imagetools create` — no rebuild,
+  # so the published image is bit-identical to the image CI tested. The
+  # promoted digests are then signed with Cosign (keyless OIDC).
+  publish:
+    name: 📦 Publish to GHCR
+    needs: [changes, semgrep-lock, code-quality-gate, security-audit, integration-test]
+    # Publishing used to hang off `dogfooding-lint`, which is skipped on
+    # docs-only pushes, so publish was skipped with it. The gate deliberately
+    # reports success there instead (it is a required check), so the docs-only
+    # guard has to be restated here — otherwise a docs-only push to main would
+    # try to promote a ci-${run_id} image that docker-build never built.
+    #
+    # Likewise, an absorbed infra flake keeps the required check green but
+    # proves nothing about lint, so it must not promote an image (#1313).
+    # Only a gate that observed a real successful lint run may publish.
+    # Override implicit success(): an unused full/changed/retry lint branch is
+    # skipped even when the rolled-up gate passed. Keep every direct prerequisite
+    # explicit so a failed audit, lock check or integration test still blocks.
+    if: >-
+      !cancelled() &&
+      needs.changes.result == 'success' &&
+      needs.semgrep-lock.result == 'success' &&
+      needs.code-quality-gate.result == 'success' &&
+      needs.security-audit.result == 'success' &&
+      needs.integration-test.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
+      github.event_name == 'push' &&
+      needs.changes.outputs.pipeline != 'false' &&
+      needs.code-quality-gate.outputs.result == 'success' &&
+      needs.code-quality-gate.outputs.infra-flake != 'true'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read # checkout and metadata extraction
+      packages: write # promote (retag) release images in GHCR
+      id-token: write # OIDC token for cosign keyless signing and the attestation
+      attestations: write # GitHub build-provenance attestation on the promoted digests
+    timeout-minutes: 15
+    # Registry mutex: promotions to GHCR run one at a time. queue: max keeps
+    # every waiting promotion (the default single-pending queue would let a
+    # third main run replace, i.e. cancel, the waiting one). Order is not
+    # guaranteed; the rolling-tags step below keeps :main monotonic.
+    concurrency:
+      group: publish-${{ github.ref }}
+      queue: max
+      cancel-in-progress: false
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner watchdog hosts (*.githubapp.com) need no entry
+        # here: harden-runner v2.21.1 allows them from GitHub meta (#2352,
+        # #2488).
+        # No build happens here anymore (#1358): the allowlist covers
+        # checkout, GHCR retagging, cosign download, and sigstore keyless
+        # signing only.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            release-assets.githubusercontent.com:443
+            objects.githubusercontent.com:443
+            ghcr.io:443
+            pkg-containers.githubusercontent.com:443
+            token.actions.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            timestamp.sigstore.dev:443
+            oauth2.sigstore.dev:443
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+      - name: Setup Docker (Buildx + login)
+        # Default `docker` driver: imagetools talks to the registry from
+        # the CLI, no BuildKit container (or Docker Hub pull) needed.
+        uses: ./.github/actions/setup-docker
+        with:
+          login: 'true'
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve rolling tag eligibility
+        # Main runs execute in parallel and queued promotions have no
+        # guaranteed order. A stale run may still publish its immutable sha- tag,
+        # but must not move :main backward over a newer validated image.
+        id: rolling-tags
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RUN_SHA: ${{ github.sha }}
+        run: scripts/ci/resolve-docker-rolling-tags.sh
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/lgtm-hq/py-lintro
+          # yamllint disable rule:line-length
+          tags: |
+            type=ref,event=branch,enable=${{ steps.rolling-tags.outputs.rolling-tags-enabled }}
+            type=sha,prefix=sha-,format=long
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+          # yamllint enable rule:line-length
+      - name: Extract metadata (base)
+        id: meta-base
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6
+        with:
+          images: ghcr.io/lgtm-hq/py-lintro-base
+          # yamllint disable rule:line-length
+          tags: |
+            type=ref,event=branch,enable=${{ steps.rolling-tags.outputs.rolling-tags-enabled }}
+            type=sha,prefix=sha-,format=long
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+          # yamllint enable rule:line-length
+      - name: Promote CI image to release tags (digest retag)
+        id: promote
+        env:
+          SOURCE_IMAGE: ghcr.io/lgtm-hq/py-lintro
+          CI_TAG: ci-${{ github.run_id }}
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: scripts/ci/promote-ci-docker-images.sh
+      - name: Promote Base CI image to release tags (digest retag)
+        id: promote-base
+        env:
+          SOURCE_IMAGE: ghcr.io/lgtm-hq/py-lintro-base
+          CI_TAG: ci-${{ github.run_id }}
+          TAGS: ${{ steps.meta-base.outputs.tags }}
+        run: scripts/ci/promote-ci-docker-images.sh
+      - name: Install Cosign
+        # yamllint disable-line rule:line-length
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign promoted digests (keyless)
+        env:
+          IMAGES: |
+            ghcr.io/lgtm-hq/py-lintro@${{ steps.promote.outputs.digest }}
+            ghcr.io/lgtm-hq/py-lintro-base@${{ steps.promote-base.outputs.digest }}
+        run: scripts/ci/cosign-sign-images.sh
+      # Promotion is by digest, so attesting the promoted digest attests every
+      # tag it now carries (main, sha-*). push-to-registry stores the
+      # attestation next to the image so `gh attestation verify oci://...`
+      # works offline from the run (#2630).
+      - name: Attest build provenance (promoted digest)
+        # yamllint disable-line rule:line-length
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/lgtm-hq/py-lintro
+          subject-digest: ${{ steps.promote.outputs.digest }}
+          push-to-registry: true
+      - name: Attest build provenance (promoted base digest)
+        # yamllint disable-line rule:line-length
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ghcr.io/lgtm-hq/py-lintro-base
+          subject-digest: ${{ steps.promote-base.outputs.digest }}
+          push-to-registry: true
+
+  # Ephemeral ci-${{ github.run_id }} tags are intentionally NOT deleted here
+  # (#1138). Immediate cleanup broke "Re-run failed jobs": docker-build does
+  # not rebuild on a partial rerun, so downstream jobs pulled a missing tag
+  # ("manifest unknown"). Skip-on-failure was only an interim mitigation.
+  # Age-based reclaim lives in ghcr-cleanup.yml → sweep-ci-tags
+  # (scripts/ci/maintenance/sweep-ci-ghcr-tags.sh).

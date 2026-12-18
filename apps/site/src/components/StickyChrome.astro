@@ -1,0 +1,116 @@
+---
+/**
+ * Publishes the real height of the pinned header and section tabs as the two layout
+ * variables that every sticky offset and the in-page anchor offset derive from
+ * (see "Pinned chrome" in chrome.css). Also drives mobile scroll-reactive chrome
+ * hiding on downward scroll while keeping controls visible for focus and open menus.
+ *
+ * The first measurement waits for DOMContentLoaded so we do not force layout while
+ * the HTML parser is blocked. Until then, the stylesheets' rem fallbacks apply.
+ */
+---
+
+<script is:inline>
+  (function () {
+    var root = document.documentElement;
+    var bars = [];
+
+    function track(selector, property) {
+      var bar = document.querySelector(selector);
+      if (bar) bars.push([bar, property]);
+    }
+
+    function measure() {
+      for (var i = 0; i < bars.length; i += 1) {
+        var height = bars[i][0].getBoundingClientRect().height;
+        // A hidden bar reports 0; keep the stylesheet value rather than collapse it.
+        if (height > 0) root.style.setProperty(bars[i][1], Math.ceil(height) + 'px');
+      }
+    }
+
+    function setupMobileScrollChrome() {
+      var narrow = window.matchMedia('(max-width: 767px)');
+      var lastY = window.scrollY;
+      var ticking = false;
+
+      function shouldKeepVisible() {
+        if (!narrow.matches) return true;
+        if (window.scrollY <= 48) return true;
+        if (
+          document.querySelector('.mobile-menu[open], #theme-picker.is-open, #site-search[open]')
+        ) {
+          return true;
+        }
+        var active = document.activeElement;
+        if (
+          active &&
+          active.closest &&
+          active.closest('.site-header, .docs-section-tabs, .skip-link')
+        ) {
+          return true;
+        }
+        return false;
+      }
+
+      function setHidden(hidden) {
+        if (hidden && shouldKeepVisible()) hidden = false;
+        root.classList.toggle('chrome-hidden', hidden);
+      }
+
+      function onScroll() {
+        if (ticking) return;
+        ticking = true;
+        window.requestAnimationFrame(function () {
+          ticking = false;
+          var y = window.scrollY;
+          if (shouldKeepVisible()) {
+            setHidden(false);
+            lastY = y;
+            return;
+          }
+          var delta = y - lastY;
+          if (delta > 8 && y > 72) {
+            setHidden(true);
+            lastY = y;
+          } else if (delta < -6) {
+            setHidden(false);
+            lastY = y;
+          }
+        });
+      }
+
+      window.addEventListener('scroll', onScroll, { passive: true });
+      document.addEventListener('focusin', function (event) {
+        var target = event.target;
+        if (
+          target &&
+          target.closest &&
+          target.closest('.site-header, .docs-section-tabs, .skip-link')
+        ) {
+          setHidden(false);
+        }
+      });
+      if (narrow.addEventListener) {
+        narrow.addEventListener('change', function () {
+          if (!narrow.matches) setHidden(false);
+        });
+      }
+    }
+
+    function watch() {
+      track('.site-header', '--site-header-height');
+      track('.docs-section-tabs', '--docs-tabs-height');
+      measure();
+      if ('ResizeObserver' in window) {
+        var observer = new ResizeObserver(measure);
+        for (var i = 0; i < bars.length; i += 1) observer.observe(bars[i][0]);
+      } else {
+        window.addEventListener('resize', measure);
+      }
+      setupMobileScrollChrome();
+    }
+
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', watch);
+    else watch();
+  })();
+</script>

@@ -1,0 +1,585 @@
+---
+name: Build - Platform Binaries
+# Build stage of the binary release (#2562): compiles, verifies, smoke-tests
+# and attests the three platform binaries and generates the man page, then
+# uploads everything as run artifacts. Nothing here writes to a release; the
+# publish stage is release-gate and the GitHub Release (#2562). workflow_call
+# only: the manual repair dispatch that resolved "latest release" (#2484) is
+# gone, and
+# recovery is lgtm-hq/lgtm-ci#966.
+
+'on':
+  workflow_call:
+    inputs:
+      release_tag:
+        description: 'Release tag the binaries are built for'
+        required: true
+        type: string
+
+permissions: {}
+
+# Exact uv pin so setup-uv's ExactVersionResolver skips resolving "latest"
+# via astral-sh/versions uv.ndjson (the dominant tag-publish flake under
+# harden-runner). Renovate keeps this in step with docker/tools.Dockerfile's
+# ARG UV_VERSION via a customManager on this line; a contract test asserts the
+# two stay equal. Artifact URL lookup may still consult the manifest, so the
+# continue-on-error retry below remains as belt-and-suspenders (#1487, #1513).
+env:
+  UV_VERSION: '0.13.17'
+
+jobs:
+  generate-man-page:
+    name: Generate Man Page
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      # read: checkout only. The release upload lives in github-release.
+      contents: read
+
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            objects.githubusercontent.com:443
+            raw.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            astral.sh:443
+            releases.astral.sh:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+
+      - name: Install uv
+        id: setup-uv
+        continue-on-error: true
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      - name: Install uv (retry)
+        if: steps.setup-uv.outcome == 'failure'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # This job (unlike the binary builds below) does need the dev group:
+      # `click-man` lives there. It runs on Linux, where every dev-group
+      # dependency has a wheel, so the source-build trap in #1897 can't bite.
+      - name: Install dependencies
+        run: uv sync --group dev
+
+      - name: Generate man page
+        run: uv run python scripts/generate-man-page.py --output dist/lintro.1
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lintro-man-page
+          path: dist/lintro.1
+          # 90 days: the policy recovery window (lgtm-hq/lgtm-ci#962), so a
+          # publish rerun weeks later still finds what this run built.
+          retention-days: 90
+
+  build-macos:
+    name: Build macOS Binary
+    runs-on: macos-latest
+    # 25 min compile + 20 min smoke + 15 min setup/diagnostic headroom.
+    # The smoke step's 20-minute budget used to sit inside a 35-minute job
+    # that already spent 25 minutes on compile, so the parent could cancel a
+    # valid smoke test.
+    timeout-minutes: 60
+    permissions:
+      # read: checkout, and the reuse check downloads the published asset to
+      # hash it. No contents: write anywhere in this workflow (#2562): the
+      # release is only touched by the github-release job of the caller.
+      contents: read
+      # #2435: the reuse check lists and downloads this run's own sha256
+      # artifact (including earlier attempts) to decide whether the asset on
+      # the release is one this job already verified.
+      actions: read
+      # write: OIDC for the Sigstore signing of the build-provenance
+      # attestation.
+      id-token: write
+      # write: upload the attestation to the GitHub attestations API.
+      attestations: write
+    strategy:
+      fail-fast: false
+      # #2579: Apple silicon only. The x86_64 leg and the lipo'd universal
+      # binary were dropped once the MCP bundle (#2577) made `cryptography` a
+      # hard dependency of the binary: it ships no Intel macOS wheel from
+      # 49.0.0 on, and GitHub retires the Intel runner in August 2027. Intel
+      # Macs install from PyPI through the Homebrew formula instead. The
+      # single-entry matrix keeps `matrix.arch` as the one arch spelling the
+      # asset, artifact and checksum names below are built from.
+      matrix:
+        arch:
+          - arm64
+
+    steps:
+      - name: Harden Runner
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          # The sigstore hosts and token.actions.githubusercontent.com serve
+          # the attest step (OIDC token, Fulcio certificate, Rekor entry).
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            astral.sh:443
+            releases.astral.sh:443
+            nuitka.net:443
+            token.actions.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            timestamp.sigstore.dev:443
+            oauth2.sigstore.dev:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.15'
+
+      - name: Install uv
+        id: setup-uv
+        continue-on-error: true
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # First connections after the harden-runner network extension activates
+      # can stall past setup-uv's manifest-fetch timeout (macOS especially);
+      # one retry runs on a warm network path. See #1513 / #1487.
+      - name: Install uv (retry)
+        if: steps.setup-uv.outcome == 'failure'
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+
+      # #1897: binary builds install the runtime deps, the `mcp` extra and the
+      # `build` group, and nothing else. The default `dev` group drags in the
+      # test stack, which a Nuitka binary does not need; keep the sync minimal
+      # so a dependency without a wheel for this runner cannot turn into a
+      # source build behind the (correctly) blocked crates.io egress. #2577:
+      # the extra is what puts the MCP SDK into the binary, so `lintro mcp`
+      # works from a release.
+      - name: Install dependencies
+        run: |
+          uv sync --group build --extra mcp --no-default-groups
+
+      # #2435: a rerun of this job used to rebuild from scratch even when the
+      # release already carried this job's own verified binary. The step below
+      # reuses that asset when its SHA256 matches the sha256 artifact this run
+      # produced, and every step it makes redundant is gated on its output.
+      # With contents: read the script cannot promote an `<asset>.new` left by
+      # an interrupted swap; that case degrades to a rebuild here and the
+      # publish stage's own reuse check (contents: write) finishes the swap.
+      - name: Check for reusable release asset
+        id: reuse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: >-
+          scripts/build/reuse_release_asset.sh
+          "$RELEASE_TAG"
+          "lintro-macos-$BUILD_ARCH"
+          "sha256-$BUILD_ARCH"
+          "dist/nuitka/lintro-macos-$BUILD_ARCH"
+
+      - name: Start memory sampler
+        # #1707: background vmstat/free sampler; log uploads on failure only.
+        # #2435: this step also tees a baseline snapshot into its own log, the
+        # part that survives a runner kill. The interval samples still reach a
+        # human only via Stop memory sampler's replay or the failure artifact.
+        run: scripts/ci/memory-sampler.sh start memory-sampler.log memory-sampler.pid
+
+      - name: Build binary
+        # #2435: skipped when the release already carries this job's verified
+        # binary.
+        if: steps.reuse.outputs.reuse != 'true'
+        timeout-minutes: 25
+        # `--no-default-groups` and `--extra mcp` are required here too:
+        # `uv run` re-syncs the environment and would otherwise reinstall
+        # `dev` and drop the SDK.
+        run: |
+          uv run --no-default-groups --extra mcp python scripts/build/build_macos.py \
+            --arch "$BUILD_ARCH" \
+            --skip-verify
+        env:
+          # matrix.arch via env, not template expansion, kept symmetric with
+          # the Linux job so the two never drift apart.
+          BUILD_ARCH: ${{ matrix.arch }}
+          PYTHONUNBUFFERED: '1'
+
+      - name: Stop memory sampler
+        if: always()
+        run: scripts/ci/memory-sampler.sh stop memory-sampler.log memory-sampler.pid
+
+      - name: Collect OOM evidence
+        if: failure()
+        run: scripts/ci/collect-oom-evidence.sh oom-evidence.txt
+
+      - name: Upload memory diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: memory-diagnostics-macos-${{ matrix.arch }}
+          path: |
+            memory-sampler.log
+            oom-evidence.txt
+          retention-days: 7
+
+      - name: Verify binary
+        # Safe to skip on reuse: the checksum that authorised the reuse came
+        # from a same-run artifact written only after this step and the smoke
+        # test passed on an earlier attempt of this same job.
+        if: steps.reuse.outputs.reuse != 'true'
+        run: scripts/build/verify_built_binary.sh dist/nuitka/lintro
+
+      # #2006: --version/--help pass even when the frozen binary ships an empty
+      # tool registry. This asserts the registry is actually populated.
+      - name: Smoke-test tool registry
+        # Same reuse invariant as Verify binary above.
+        if: steps.reuse.outputs.reuse != 'true'
+        # 9 min of script-internal timeouts (120s + 120s + 300s) plus slack for
+        # the cold onefile extraction each of the three invocations may pay.
+        timeout-minutes: 20
+        run: python3 scripts/ci/smoke-test-binary.py dist/nuitka/lintro
+
+      # matrix.arch reaches the shell via env, not template expansion (same
+      # shape as the Build binary step above).
+      - name: Finalize binary
+        id: sha256
+        # On reuse the asset is already at the finalized path and its checksum
+        # comes from the reuse step's output.
+        if: steps.reuse.outputs.reuse != 'true'
+        env:
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: >-
+          scripts/build/finalize_binary.sh
+          dist/nuitka/lintro
+          "dist/nuitka/lintro-macos-$BUILD_ARCH"
+          "$BUILD_ARCH"
+
+      # #2562: provenance for the finalized binary, before it leaves this job.
+      # Not continue-on-error: an unattested binary must fail the build, not
+      # ship. Skipped on reuse because the same-run checksum that authorised
+      # the reuse was written only after this step succeeded on the earlier
+      # attempt, so the bytes are already attested.
+      - name: Attest build provenance
+        if: steps.reuse.outputs.reuse != 'true'
+        # yamllint disable-line rule:line-length
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/nuitka/lintro-macos-${{ matrix.arch }}
+
+      # Ungated on reuse (#2435) so a later attempt still finds the binary and
+      # its checksum among the run artifacts. No `overwrite:` needed: artifacts
+      # are per-attempt, so re-uploading a name an earlier attempt already used
+      # is not a conflict — run 33996465351 carries two `sha256-linux-x64`
+      # artifacts, one per attempt, and the reuse check reads them by run id.
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lintro-macos-${{ matrix.arch }}
+          path: dist/nuitka/lintro-macos-${{ matrix.arch }}
+          # 90 days: the policy recovery window (lgtm-hq/lgtm-ci#962).
+          retention-days: 90
+
+      - name: Save SHA256 to file
+        env:
+          # #2435: Finalize binary is skipped on reuse, so fall back to the
+          # checksum the reuse step verified against the release asset.
+          # yamllint disable-line rule:line-length
+          SHA256: ${{ steps.sha256.outputs.sha256 || steps.reuse.outputs.sha256 }}
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: |
+          echo "$SHA256" > "sha256-$BUILD_ARCH.txt"
+
+      - name: Upload SHA256 file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sha256-${{ matrix.arch }}
+          path: sha256-${{ matrix.arch }}.txt
+          retention-days: 90
+
+  build-linux:
+    name: Build Linux Binary
+    runs-on: ${{ matrix.runner }}
+    # 25 min compile + 20 min smoke + 15 min floor-distro smoke + 15 min
+    # setup/diagnostic headroom. The smoke step's 20-minute budget used to sit
+    # inside a 35-minute job that already spent 25 minutes on compile, so the
+    # parent could cancel a valid smoke test.
+    timeout-minutes: 75
+    permissions:
+      # See the macOS job: read-only on the repository and the release.
+      contents: read
+      # #2435: the reuse check lists and downloads this run's own sha256
+      # artifact (including earlier attempts) to decide whether the asset on
+      # the release is one this job already verified.
+      actions: read
+      # write: OIDC for the Sigstore signing of the build-provenance
+      # attestation.
+      id-token: write
+      # write: upload the attestation to the GitHub attestations API.
+      attestations: write
+    strategy:
+      fail-fast: false
+      # #3622: the runner image no longer decides the glibc floor. The
+      # compile runs in the manylinux_2_28 builder image that
+      # scripts/build/glibc_floor.py names, so the runners can track the
+      # newest Ubuntu while the binary keeps running on glibc 2.28.
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-26.04
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+
+    steps:
+      - name: Harden Runner
+        # GitHub's hosted-runner control-plane hosts under githubapp.com
+        # (hosted-compute-watchdog-*, hosted-compute-request-orchestrator-*,
+        # actions-results-receiver) need no entry here: harden-runner v2.21.1
+        # allows *.githubapp.com from GitHub meta. The x64 leg was reclaimed
+        # mid-run on 7 of 7 attempts for v0.147.7 while v2.21.0 denied them
+        # (#1761, #2339); the literal shard list that fixed it is gone with
+        # the wildcards elsewhere (#2488). If a "shutdown signal" kill 15-20
+        # minutes into a single matrix leg returns, open an issue and check
+        # the harden-runner version before touching this list.
+        # The sigstore hosts and token.actions.githubusercontent.com serve
+        # the attest step (OIDC token, Fulcio certificate, Rekor entry).
+        # #3622: quay.io and its CDN hosts serve both container images, the
+        # manylinux builder and the AlmaLinux floor distro the smoke test
+        # runs in (blob pulls redirect to cdn01.quay.io as of 2026-12; the
+        # other CDN names are its siblings). No Docker Hub host is needed.
+        # The container's own pypi/nuitka traffic uses the hosts above.
+        # yamllint disable-line rule:line-length
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: 'audit' # TEMP: lgtm-hq/lgtm-ci#1207
+          allowed-endpoints: >
+            github.com:443
+            api.github.com:443
+            codeload.github.com:443
+            objects.githubusercontent.com:443
+            pypi.org:443
+            files.pythonhosted.org:443
+            raw.githubusercontent.com:443
+            release-assets.githubusercontent.com:443
+            astral.sh:443
+            releases.astral.sh:443
+            nuitka.net:443
+            token.actions.githubusercontent.com:443
+            pipelines.actions.githubusercontent.com:443
+            results-receiver.actions.githubusercontent.com:443
+            fulcio.sigstore.dev:443
+            rekor.sigstore.dev:443
+            tuf-repo-cdn.sigstore.dev:443
+            timestamp.sigstore.dev:443
+            oauth2.sigstore.dev:443
+            quay.io:443
+            cdn.quay.io:443
+            cdn01.quay.io:443
+            cdn02.quay.io:443
+            cdn03.quay.io:443
+
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # #3071: setup, compile, verify, registry smoke, finalize, builtin
+      # index, glibc floor check and floor-distro smoke run through the
+      # shared actions under .github/actions/binary/, the same ones
+      # binary-build-pr.yml runs on pull requests. Release-asset reuse,
+      # attestation and the uploads stay here, in this job only. Composite
+      # steps cannot carry timeout-minutes, so the bounds stay on these
+      # caller steps.
+      #
+      # Host Python and the pinned uv (with one setup-uv retry, #1513 /
+      # #1487). The uv binary is mounted read-only into the builder
+      # container, so the container syncs with the same uv version.
+      - name: Set up build host
+        uses: ./.github/actions/binary/setup
+        with:
+          uv-version: ${{ env.UV_VERSION }}
+
+      # #3622: no host `uv sync` here. The dependencies are synced inside the
+      # builder container (scripts/build/manylinux_build.sh, with the same
+      # #1897/#2577 flags as the macOS job), into an environment outside the
+      # mounted checkout, so a host-built .venv can never reach the compile.
+
+      # #2435: see the macOS job — the reuse check and the `if:` guards it
+      # feeds are kept identical across the two jobs.
+      - name: Check for reusable release asset
+        id: reuse
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUILD_ARCH: ${{ matrix.arch }}
+        run: >-
+          scripts/build/reuse_release_asset.sh
+          "$RELEASE_TAG"
+          "lintro-linux-$BUILD_ARCH"
+          "sha256-linux-$BUILD_ARCH"
+          "dist/nuitka/lintro-linux-$BUILD_ARCH"
+
+      - name: Start memory sampler
+        # #1707: background vmstat/free sampler; log uploads on failure only.
+        # #2435: this step also tees a baseline snapshot into its own log, the
+        # part that survives a runner kill. The interval samples still reach a
+        # human only via Stop memory sampler's replay or the failure artifact.
+        run: scripts/ci/memory-sampler.sh start memory-sampler.log memory-sampler.pid
+
+      - name: Build binary
+        # #2435: skipped when the release already carries this job's verified
+        # binary.
+        if: steps.reuse.outputs.reuse != 'true'
+        timeout-minutes: 25
+        # #3622: pulls the digest-pinned manylinux_2_28 builder and compiles
+        # inside it with `docker run`; every other step of this job stays on
+        # the host. The binary lands at dist/nuitka/lintro as before.
+        uses: ./.github/actions/binary/compile-linux
+        with:
+          arch: ${{ matrix.arch }}
+
+      - name: Stop memory sampler
+        if: always()
+        run: scripts/ci/memory-sampler.sh stop memory-sampler.log memory-sampler.pid
+
+      - name: Collect OOM evidence
+        if: failure()
+        run: scripts/ci/collect-oom-evidence.sh oom-evidence.txt
+
+      - name: Upload memory diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: memory-diagnostics-linux-${{ matrix.arch }}
+          path: |
+            memory-sampler.log
+            oom-evidence.txt
+          retention-days: 7
+
+      - name: Verify binary
+        # Safe to skip on reuse: the checksum that authorised the reuse came
+        # from a same-run artifact written only after this step and the smoke
+        # test passed on an earlier attempt of this same job.
+        if: steps.reuse.outputs.reuse != 'true'
+        uses: ./.github/actions/binary/verify
+        with:
+          binary: dist/nuitka/lintro
+
+      # #2006: --version/--help pass even when the frozen binary ships an empty
+      # tool registry. This asserts the registry is actually populated.
+      - name: Smoke-test tool registry
+        # Same reuse invariant as Verify binary above.
+        if: steps.reuse.outputs.reuse != 'true'
+        # 9 min of script-internal timeouts (120s + 120s + 300s) plus slack for
+        # the cold onefile extraction each of the three invocations may pay.
+        timeout-minutes: 20
+        uses: ./.github/actions/binary/registry-smoke
+        with:
+          binary: dist/nuitka/lintro
+
+      # The action takes the arch through inputs and hands it to the script
+      # through env, never template expansion in the shell.
+      - name: Finalize binary
+        id: sha256
+        # See the macOS job.
+        if: steps.reuse.outputs.reuse != 'true'
+        uses: ./.github/actions/binary/finalize
+        with:
+          source: dist/nuitka/lintro
+          destination: dist/nuitka/lintro-linux-${{ matrix.arch }}
+          label: linux-${{ matrix.arch }}
+
+      # #3622: the floor smoke runs scripts/ci/smoke-test-binary.py, which
+      # reads the gitignored lintro/plugins/_builtin_index.py. With no host
+      # `uv sync`, only the in-container build writes it, and that step is
+      # skipped when a rerun reuses the release asset. The generator is
+      # stdlib-only, so it runs on the host on every attempt.
+      - name: Generate builtin tool index
+        uses: ./.github/actions/binary/builtin-index
+
+      # #3622: the glibc floor gate. Reads the ELF version requirements of
+      # the launcher and of every ELF file the binary unpacks, and fails above
+      # the GLIBC / GLIBCXX / CXXABI ceilings in scripts/build/glibc_floor.py.
+      # Not gated on reuse: a release asset reused by a rerun is checked too.
+      - name: Check glibc floor
+        uses: ./.github/actions/binary/glibc-floor
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
+
+      # #3622: --version, a real `check` and an MCP round trip with the binary
+      # running on a distribution whose glibc is exactly the floor. Not gated
+      # on reuse, like the floor gate above.
+      - name: Smoke-test on glibc floor distro
+        timeout-minutes: 15
+        uses: ./.github/actions/binary/floor-smoke
+        with:
+          binary: dist/nuitka/lintro-linux-${{ matrix.arch }}
+
+      # #2562: see the macOS job — hard-fails, skipped on reuse.
+      - name: Attest build provenance
+        if: steps.reuse.outputs.reuse != 'true'
+        # yamllint disable-line rule:line-length
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/nuitka/lintro-linux-${{ matrix.arch }}
+
+      # Ungated on reuse and `overwrite:`-free for the same reason as the macOS
+      # job above (#2435).
+      - name: Upload artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: lintro-linux-${{ matrix.arch }}
+          path: dist/nuitka/lintro-linux-${{ matrix.arch }}
+          # 90 days: the policy recovery window (lgtm-hq/lgtm-ci#962).
+          retention-days: 90
+
+      - name: Save SHA256 to file
+        env:
+          # #2435: see the macOS job.
+          # yamllint disable-line rule:line-length
+          SHA256: ${{ steps.sha256.outputs.sha256 || steps.reuse.outputs.sha256 }}
+        run: |
+          echo "$SHA256" > sha256-linux-${{ matrix.arch }}.txt
+
+      - name: Upload SHA256 file
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: sha256-linux-${{ matrix.arch }}
+          path: sha256-linux-${{ matrix.arch }}.txt
+          retention-days: 90

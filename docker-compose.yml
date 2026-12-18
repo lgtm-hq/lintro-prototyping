@@ -1,0 +1,77 @@
+---
+services:
+  # Main lintro service for running linting on your code
+  # Usage: docker compose run --rm lintro check --tools ruff,prettier /code
+  lintro:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+      args:
+        WITH_AI: ${WITH_AI:-false}
+    logging:
+      driver: local
+      options:
+        max-size: '10m'
+        max-file: '3'
+    volumes:
+      # Mount current directory to /code (not /app to avoid overwriting the app)
+      - ${PWD:-./}:/code
+    working_dir: /code
+    environment:
+      # Pass AI provider API keys through to the container (optional)
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+
+  # Integration test runner - mounts source for development testing
+  # Usage: docker compose run --rm test-integration
+  # Note: This service mounts to /app for testing the current source code
+  test-integration:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: full
+      args:
+        WITH_AI: ${WITH_AI:-false}
+    image: py-lintro-test:latest
+    logging:
+      driver: local
+      options:
+        max-size: '10m'
+        max-file: '3'
+    working_dir: /app
+    volumes:
+      # Mount source to /app for testing against current code
+      # This intentionally overwrites the built app for development
+      - ${PWD:-./}:/app
+    command:
+      - /app/scripts/local/run-tests.sh
+      - tests/integration
+    entrypoint:
+      - ''
+    environment:
+      - PYTHONUNBUFFERED=1
+      - PYTHONDONTWRITEBYTECODE=1
+      - RUNNING_IN_DOCKER=1
+      # A wrapped tool missing from the tools image is a build regression, not
+      # a reason to skip its integration tests (#465). Name kept in sync with
+      # tests/integration/_tools.py::TOOLS_IMAGE_ENV and docker/tools.Dockerfile
+      # by tests/unit/test_workflow_wiring.py.
+      - LINTRO_TOOLS_IMAGE=1
+      - DOCKER_BUILDKIT=0
+      - COVERAGE_OUTPUT_DIR=/app
+      # This service runs tests/integration only, so its coverage is far below
+      # the project floor in [tool.coverage.report] fail_under, which is
+      # calibrated against the full unit suite. Report and upload coverage here,
+      # but do not gate on it; the unit suite keeps the floor.
+      - LINTRO_COVERAGE_THRESHOLD=${LINTRO_COVERAGE_THRESHOLD:-0}
+      # Renovate tool bumps: allow plugins to run slightly-older baked binaries
+      # until the tools-image digest catches up (#1582 / LINTRO_ALLOW_VERSION_LAG).
+      - LINTRO_ALLOW_VERSION_LAG=${LINTRO_ALLOW_VERSION_LAG:-}
+      # AI provider keys: only injected when PROVIDE_AI_KEYS is set
+      # e.g., PROVIDE_AI_KEYS=1 docker compose run test-integration
+      - ANTHROPIC_API_KEY=${PROVIDE_AI_KEYS:+${ANTHROPIC_API_KEY:-}}
+      - OPENAI_API_KEY=${PROVIDE_AI_KEYS:+${OPENAI_API_KEY:-}}
+    user: root
+    shm_size: 256m
+    # Run as root to avoid permission issues with mounted volumes

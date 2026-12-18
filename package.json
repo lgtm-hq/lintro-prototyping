@@ -1,0 +1,54 @@
+{
+  "name": "py-lintro",
+  "description": "Unified CLI for linting, formatting and code-quality tools, with optional provider-agnostic AI code review and an MCP server.",
+  "keywords": [],
+  "homepage": "https://github.com/lgtm-hq/py-lintro#readme",
+  "bugs": {
+    "url": "https://github.com/lgtm-hq/py-lintro/issues"
+  },
+  "license": "MIT",
+  "author": "",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lgtm-hq/py-lintro.git"
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "@commitlint/cli": "21.3.0",
+    "@commitlint/config-conventional": "21.3.0",
+    "@stoplight/spectral-cli": "6.17.1",
+    "astro": "7.5.2",
+    "html-validate": "11.29.0",
+    "markdownlint-cli2": "0.24.2",
+    "oxfmt": "0.83.0",
+    "oxlint": "1.98.0",
+    "prettier": "3.9.4",
+    "prettier-plugin-astro": "1.1.2",
+    "stylelint": "18.2.0",
+    "svelte": "5.61.0",
+    "svelte-check": "4.8.1",
+    "typescript": "6.0.3",
+    "vue-tsc": "3.4.1"
+  },
+  "overrides": {
+    "css-what": "^8.1.0",
+    "defu": "6.1.7",
+    "devalue": "6.0.4",
+    "fast-uri": "4.2.4",
+    "glob": "15.0.5",
+    "postcss": "^8.5.34",
+    "re2js": "2.11.0",
+    "svgo": "^4.1.0",
+    "vite": "^8.4.1",
+    "yaml": "2.9.1",
+    "sharp": "0.35.6",
+    "katex": "0.19.1",
+    "source-map-js": "1.3.0",
+    "tinypool": "2.2.0",
+    "undici": "8.14.1",
+    "zod": "4.6.7"
+  }
+}

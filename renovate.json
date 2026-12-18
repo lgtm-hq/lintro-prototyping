@@ -1,0 +1,581 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "local>lgtm-hq/.github:renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "The glibc floor distro must stay at glibc 2.28 (AlmaLinux 8); a new major would silently raise the floor the smoke test proves (#3622)",
+      "matchPackageNames": [
+        "quay.io/almalinuxorg/almalinux"
+      ],
+      "allowedVersions": "<9"
+    },
+    {
+      "description": "test_samples are fixed tool-test inputs; never update them",
+      "matchFileNames": ["test_samples/**"],
+      "enabled": false
+    },
+    {
+      "description": "Hold prettier 3.9.5+ until Docker integration prettier fixtures are updated",
+      "matchPackageNames": ["prettier"],
+      "allowedVersions": "<=3.9.4"
+    },
+    {
+      "description": "npm platform-binary placeholders are stamped at publish time; never bump in-repo",
+      "matchPackageNames": [
+        "/^@lgtm-hq\\/lintro(-|$)/"
+      ],
+      "enabled": false
+    },
+    {
+      "matchDatasources": ["pypi"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
+    },
+    {
+      "matchManagers": [
+        "pep621",
+        "pip_requirements",
+        "pip_setup",
+        "pipenv",
+        "poetry",
+        "setup-cfg"
+      ],
+      "matchPackageNames": ["python"],
+      "rangeStrategy": "widen"
+    },
+    {
+      "groupName": "rust toolchain",
+      "groupSlug": "rust-toolchain",
+      "description": "Single rust-family knob: rustc. rustfmt/clippy are bundled with the toolchain and have no independent managers (#2205)",
+      "matchPackageNames": ["rust-lang/rust"]
+    },
+    {
+      "groupName": "linting tools",
+      "groupSlug": "linting-tools",
+      "matchPackageNames": [
+        "hadolint",
+        "hadolint/hadolint",
+        "buf",
+        "bufbuild/buf",
+        "actionlint",
+        "rhysd/actionlint",
+        "prettier",
+        "markdownlint-cli2",
+        "@commitlint/cli",
+        "@commitlint/config-conventional",
+        "html-validate",
+        "oxlint",
+        "oxfmt",
+        "stylelint",
+        "@stoplight/spectral-cli",
+        "gitleaks",
+        "gitleaks/gitleaks",
+        "shellcheck",
+        "koalaman/shellcheck",
+        "shfmt",
+        "mvdan/sh",
+        "taplo",
+        "tamasfe/taplo",
+        "trufflehog",
+        "trufflesecurity/trufflehog",
+        "vale",
+        "errata-ai/vale",
+        "astro",
+        "@astrojs/check",
+        "svelte-check",
+        "vue-tsc"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "Block malicious astro@7.1.0 (MAL-2026-10726); lift once a clean release ships",
+      "matchPackageNames": ["astro"],
+      "allowedVersions": "<7.1.0 || >7.1.0",
+      "automerge": false
+    },
+    {
+      "description": "lintro-tools base image digest pin (FROM in Dockerfile); native docker digest support, full CI validates the bump",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "ghcr.io/lgtm-hq/lintro-tools"
+      ],
+      "matchUpdateTypes": ["digest"],
+      "automerge": false
+    },
+    {
+      "description": "Binary pins in _tool_versions.py install only when the tools image rebuilds; do not automerge versions-only (#2220)",
+      "matchPackageNames": [
+        "golangci/golangci-lint",
+        "checkov"
+      ],
+      "automerge": false
+    },
+    {
+      "description": "lintro-ai-tools base image digest pin (FROM in the Dockerfile 'aitools' stage); full CI validates the bump",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "ghcr.io/lgtm-hq/lintro-ai-tools"
+      ],
+      "matchUpdateTypes": ["digest"],
+      "automerge": false
+    },
+    {
+      "description": "Keep the tools runtime on Node 26 LTS and the trixie-slim variant (#3619)",
+      "matchDatasources": ["docker"],
+      "allowedVersions": "/^26\\.\\d+\\.\\d+-trixie-slim$/",
+      "matchFileNames": [
+        "docker/tools.Dockerfile"
+      ],
+      "matchPackageNames": ["node"],
+      "automerge": false
+    },
+    {
+      "description": "Agent CLIs release close to daily; batch them into one weekly PR \u2014 the hybrid capability guard (#1612) tolerates the lag",
+      "groupName": "ai agent CLIs",
+      "groupSlug": "ai-agent-clis",
+      "matchFileNames": [
+        "docker/ai-tools.Dockerfile"
+      ],
+      "matchPackageNames": [
+        "@anthropic-ai/claude-code",
+        "@openai/codex",
+        "node"
+      ],
+      "schedule": ["before 5am on monday"],
+      "automerge": false
+    },
+    {
+      "description": "assertpy is deliberately kept despite the abandoned flag: pure Python, works on 3.14, guarded by tests/unit/test_assertpy_guard.py, assertpy2 is the designated fallback (#2437). Null threshold suppresses the dependency-dashboard abandonment notice for it",
+      "matchPackageNames": ["assertpy"],
+      "abandonmentThreshold": null
+    },
+    {
+      "description": "Compiled semgrep lockfile is regenerated from requirements-semgrep.in by scripts/ci/compile-semgrep-lock.sh; CI gates the drift (#2436)",
+      "matchFileNames": [
+        "requirements-semgrep.txt"
+      ],
+      "enabled": false
+    }
+  ],
+  "pip_requirements": {
+    "managerFilePatterns": [
+      "/^requirements.*\\.txt$/",
+      "/^requirements-semgrep\\.in$/"
+    ]
+  },
+  "lockFileMaintenance": {
+    "schedule": ["before 5am on monday"],
+    "commitMessageAction": "update lockfile"
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["Dockerfile"],
+      "matchStrings": [
+        "ARG HADOLINT_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "hadolint/hadolint",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": ["Dockerfile"],
+      "matchStrings": [
+        "ARG ACTIONLINT_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "rhysd/actionlint",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "Dockerfile",
+        "docker/tools.Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG BUN_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "oven-sh/bun",
+      "extractVersionTemplate": "^bun-v(?<version>.*)$"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "Dockerfile",
+        "docker/tools.Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG UV_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "astral-sh/uv"
+    },
+    {
+      "description": "Exact uv pins for setup-uv in the binary build (release and pull request) and semgrep-lock workflows (avoids the astral-sh/versions manifest fetch); must track the Dockerfile ARG UV_VERSION",
+      "customType": "regex",
+      "managerFilePatterns": [
+        ".github/workflows/build-binaries.yml",
+        ".github/workflows/binary-build-pr.yml",
+        ".github/workflows/docker-ci.yml"
+      ],
+      "matchStrings": [
+        "UV_VERSION: '(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)'"
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "astral-sh/uv"
+    },
+    {
+      "description": "Bundled Node.js runtime in the lintro-ai-tools image; the agent CLIs are Node apps and the lint image aliases node to bun (checksum fetched at build time, so only the version pins here)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "docker/ai-tools.Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG NODE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "node-version",
+      "depNameTemplate": "node"
+    },
+    {
+      "description": "Claude Code CLI baked into the lintro-ai-tools image (no CURSOR_AGENT_VERSION equivalent: Cursor publishes no registry or release feed for the agent CLI, so that ARG is hand-bumped)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "docker/ai-tools.Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG CLAUDE_CODE_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "@anthropic-ai/claude-code"
+    },
+    {
+      "description": "Codex CLI baked into the lintro-ai-tools image",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "docker/ai-tools.Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG CODEX_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "npm",
+      "depNameTemplate": "@openai/codex"
+    },
+    {
+      "description": "Bundled Go toolchain in the lintro-tools image (checksum fetched at build time, so only the version pins here)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "docker/tools.Dockerfile"
+      ],
+      "matchStrings": [
+        "ARG GO_VERSION=(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "golang-version",
+      "packageNameTemplate": "golang"
+    },
+    {
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/sbom-on-main\\.yml$/"
+      ],
+      "matchStrings": [
+        "BOMCTL_VERSION[=:]\\s*v(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "bomctl/bomctl",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update hadolint version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.HADOLINT:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "hadolint/hadolint",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update actionlint version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.ACTIONLINT:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "rhysd/actionlint",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update checkov version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.CHECKOV:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "pypi",
+      "packageNameTemplate": "checkov"
+    },
+    {
+      "description": "Update gitleaks version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.GITLEAKS:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "gitleaks/gitleaks",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update golangci-lint in _tool_versions.py. Must land with a lintro-tools digest built at that pin (#2220); versions-only breaks Docker verify.",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.GOLANGCI_LINT:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "golangci/golangci-lint",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update osv-scanner version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.OSV_SCANNER:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "google/osv-scanner",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update shellcheck version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.SHELLCHECK:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "koalaman/shellcheck",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update shfmt version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.SHFMT:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "mvdan/sh",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update dotenv-linter version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.DOTENV_LINTER:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "dotenv-linter/dotenv-linter",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update taplo version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.TAPLO:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "tamasfe/taplo",
+      "extractVersionTemplate": "^(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+    },
+    {
+      "description": "Update buf version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.BUF:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "bufbuild/buf",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update trufflehog version in _tool_versions.py (manifest follows via generator)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.TRUFFLEHOG:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "trufflesecurity/trufflehog",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update vale version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.VALE:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-releases",
+      "packageNameTemplate": "errata-ai/vale",
+      "extractVersionTemplate": "^v(?<version>.*)$"
+    },
+    {
+      "description": "Update cargo-audit version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.CARGO_AUDIT:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "crate",
+      "packageNameTemplate": "cargo-audit"
+    },
+    {
+      "description": "Update cargo-deny version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.CARGO_DENY:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "crate",
+      "packageNameTemplate": "cargo-deny"
+    },
+    {
+      "description": "Update typos version in _tool_versions.py",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.TYPOS:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "crate",
+      "packageNameTemplate": "typos-cli"
+    },
+    {
+      "description": "Update rustc in _tool_versions.py (manifest follows via generator). rustfmt/clippy pins are bundled with this toolchain — bump those records in the same PR; they have no independent managers (#2205)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "lintro/_tool_versions\\.py"
+      ],
+      "matchStrings": [
+        "ToolName\\.RUSTC:\\s*\"(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)\""
+      ],
+      "datasourceTemplate": "github-tags",
+      "packageNameTemplate": "rust-lang/rust",
+      "extractVersionTemplate": "^(?<version>[0-9]+\\.[0-9]+\\.[0-9]+)$"
+    },
+    {
+      "description": "Pinned py-lintro release image for the docker-ci fork-PR fallback (#1751); the nightly dogfood run resolves its image at run time instead (#2602)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "\\.github/workflows/docker-ci\\.yml"
+      ],
+      "matchStrings": [
+        "(?<depName>ghcr\\.io/lgtm-hq/py-lintro):(?<currentValue>[0-9]+\\.[0-9]+\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "semver"
+    },
+    {
+      "description": "manylinux_2_28 builder images for the Linux release binaries (#3622). Tag and digest sit on two string lines in glibc_floor.py and move together; the manylinux_2_28 part is the glibc floor and is never bumped here",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/build/glibc_floor\\.py$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>quay\\.io/pypa/manylinux_2_28_[a-z0-9_]+):(?<currentValue>[0-9]{4}\\.[0-9]{2}\\.[0-9]{2}-[0-9]+)\"\\s*\"@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker",
+      "versioningTemplate": "loose"
+    },
+    {
+      "description": "glibc floor-distro image the Linux binary smoke test runs on (#3622); held on AlmaLinux 8 by a packageRule, since its glibc is the stated floor",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^scripts/build/glibc_floor\\.py$/"
+      ],
+      "matchStrings": [
+        "\"(?<depName>quay\\.io/almalinuxorg/almalinux):(?<currentValue>[0-9]+\\.[0-9]+)\"\\s*\"@(?<currentDigest>sha256:[a-f0-9]{64})\""
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "description": "Action release tooling checkouts use the same release pins as direct action calls",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^\\.github/workflows/publish-pypi-on-tag\\.yml$/"
+      ],
+      "matchStrings": [
+        "ref: (?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+) (?<depName>lgtm-hq/lgtm-ci)"
+      ],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "description": "lgtm-ci tooling checkouts in site-quality.yml and mirror-release.yml (#2834) pin through actions/checkout `with.ref:`, a shape the github-actions manager does not see, so every lgtm-ci bump left these sites behind and failed the single-pin invariant (#1771/#1280)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "\\.github/workflows/site-quality\\.yml",
+        "\\.github/workflows/mirror-release\\.yml"
+      ],
+      "matchStrings": [
+        "ref: (?<currentDigest>[a-f0-9]{40}) # (?<currentValue>v[0-9]+\\.[0-9]+\\.[0-9]+)"
+      ],
+      "datasourceTemplate": "github-tags",
+      "depNameTemplate": "lgtm-hq/lgtm-ci"
+    },
+    {
+      "description": "Keep the html-validate pin stamped in docs/configuration.md in lockstep with package.json (test_documentation.py asserts the stamp; #2842)",
+      "customType": "regex",
+      "managerFilePatterns": [
+        "/^docs/configuration\\.md$/"
+      ],
+      "matchStrings": [
+        "the pinned html-validate \\(currently `(?<currentValue>[^`]+)`\\)"
+      ],
+      "depNameTemplate": "html-validate",
+      "datasourceTemplate": "npm"
+    }
+  ]
+}
