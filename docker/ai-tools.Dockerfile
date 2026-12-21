@@ -33,9 +33,9 @@ FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:66791f09e494acf9c18958d6967dcf7b
 # agent CLI only as a tarball behind https://cursor.com/install, with no
 # registry or release feed to query -- so it is bumped by hand; the weekly
 # rebuild keeps everything around it fresh regardless.
-ARG NODE_VERSION=26.15.0
-ARG CLAUDE_CODE_VERSION=2.1.318
-ARG CODEX_VERSION=0.159.2
+ARG NODE_VERSION=26.15.1
+ARG CLAUDE_CODE_VERSION=2.1.352
+ARG CODEX_VERSION=0.179.0
 ARG CURSOR_AGENT_VERSION=2026.07.23-e383d2b
 # Cursor ships no checksum sidecar, so both architectures' hashes are pinned
 # here by hand and bumped together with CURSOR_AGENT_VERSION. Recompute with:
