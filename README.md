@@ -11,8 +11,8 @@
 December 2026.**
 
 The prototype is a small self-hosted service that watches repositories and runs
-`lintro review` on each new pull request head. The design brief is in
-[issue #4](https://github.com/lgtm-hq/lintro-prototyping/issues/4).
+`lintro review` on each new pull request head, except forks and drafts. The design brief
+is in [issue #4](https://github.com/lgtm-hq/lintro-prototyping/issues/4).
 
 - **Code:** branch `feat/service-polling-loop`, in `lintro_service/` and
   `docker/service/`. It is not on `main`.
@@ -28,8 +28,9 @@ What happened after the findings in pull request #8 were written:
   own pull requests on 18 December, all as dry runs. They cost about 2.35 USD in total.
 - Reviews of the small dependency updates took about a minute, and cost 0.06 to 0.19 USD
   each when a model was called.
-- All four finished reviews of the largest pull request (#8, about 3,700 added lines)
-  ended as `incomplete`, at 0.24 to 0.55 USD each. The cause has not been investigated.
+- All four finished reviews of the prototype's own pull request (#8, about 3,700 added
+  lines) ended as `incomplete`, at 0.24 to 0.55 USD each. The cause has not been
+  investigated.
 - The service was stopped on 18 December during a fifth review of #8. That record still
   says `running` and reserves 1 USD of that month's cap.
 
