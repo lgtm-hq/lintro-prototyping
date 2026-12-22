@@ -171,6 +171,8 @@ exclude = [
   "docs*",
   "evals*",
   "lintro_build*",
+  # Prototype service (issue #4): repo-only, never in the lintro wheel.
+  "lintro_service*",
   "scripts*",
   "test_samples*",
   "tests*",
