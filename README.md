@@ -1,5 +1,49 @@
 # Lintro
 
+> **This is a prototyping sandbox, not Lintro.** It is a snapshot of
+> [py-lintro](https://github.com/lgtm-hq/py-lintro) taken on 18 December 2026. Nothing
+> here is released, and nothing is committed to land in py-lintro. Everything below the
+> next section is py-lintro's own README, copied with the snapshot.
+
+## Prototype status
+
+**Paused. Last worked on: 18 December 2026. This section last updated: 22
+December 2026.**
+
+The prototype is a small self-hosted service that watches repositories and runs
+`lintro review` on each new pull request head, except forks and drafts. The design brief
+is in [issue #4](https://github.com/lgtm-hq/lintro-prototyping/issues/4).
+
+- **Code:** branch `feat/service-polling-loop`, in `lintro_service/` and
+  `docker/service/`. It is not on `main`.
+- **Findings:** [pull request #8](https://github.com/lgtm-hq/lintro-prototyping/pull/8),
+  under "What we learned". Keep it open and keep its branch.
+- **How to start it:** `lintro_service/README.md` on that branch.
+- **Results of its run:** summarised below. The full records are in the Docker volume
+  `lintro-service_lintro-service-data` on the maintainer's machine.
+
+What happened after the findings in pull request #8 were written:
+
+- With a provider key in place, the service completed 14 reviews of this repository's
+  own pull requests on 18 December, all as dry runs. They cost about 2.35 USD in total.
+- Reviews of the small dependency updates took about a minute, and cost 0.06 to 0.19 USD
+  each when a model was called.
+- All four finished reviews of the prototype's own pull request (#8, about 3,700 added
+  lines) ended as `incomplete`, at 0.24 to 0.55 USD each. The cause has not been
+  investigated.
+- The service was stopped on 18 December during a fifth review of #8. That record still
+  says `running` and reserves 1 USD of that month's cap.
+
+Before continuing:
+
+1. Read issue #4 and the findings in pull request #8. The brief still needs design input
+   and the owner's sign-off.
+2. Expect failing checks on pull request #8. Its tests and documentation site build were
+   red when work stopped.
+3. Update the dates and the state in this section when you stop again.
+
+## About Lintro
+
 <!-- markdownlint-disable MD033 MD013 -- centered logo and badge row need inline HTML -->
 <p align="center"><img src="https://raw.githubusercontent.com/lgtm-hq/py-lintro/main/assets/images/lintro.png" alt="Lintro: Making Linters Play Nice… Mostly." width="320"></p>
 
