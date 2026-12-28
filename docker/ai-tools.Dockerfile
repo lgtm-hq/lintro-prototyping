@@ -26,14 +26,14 @@
 # =============================================================================
 
 # yamllint / hadolint: pin is immutable by digest; tag is informational.
-FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:66791f09e494acf9c18958d6967dcf7b7cd18d7641dc19c8bd0cdc1b567c6692 AS ai-tools
+FROM ghcr.io/lgtm-hq/lintro-tools:latest@sha256:a11599c17b9c87d77213fe4e54ccd5459fff57be4531032111ef5bb439d25977 AS ai-tools
 
 # Renovate: npm datasource for the two published CLIs, node-version for the
 # runtime. CURSOR_AGENT_VERSION has no Renovate datasource -- Cursor ships the
 # agent CLI only as a tarball behind https://cursor.com/install, with no
 # registry or release feed to query -- so it is bumped by hand; the weekly
 # rebuild keeps everything around it fresh regardless.
-ARG NODE_VERSION=26.15.0
+ARG NODE_VERSION=26.15.1
 ARG CLAUDE_CODE_VERSION=2.1.318
 ARG CODEX_VERSION=0.159.2
 ARG CURSOR_AGENT_VERSION=2026.07.23-e383d2b
